@@ -9751,6 +9751,7 @@ test('ChatGPT discovery preserves account visibility and reasoning controls thro
 test('OpenAI discovery keeps the provider reason and only permits the model-list scope exception', async () => {
   const { createPiModelBackend } = await import('../src/providers/pi/models.ts');
   const { openAIBaseUrl, openAIRequestError } = await import('../src/providers/openai/api.ts');
+  const { openAIModels } = await import('../src/providers/pi/model-catalog.ts');
   const geography = 'Attempted to access resource from outside project geography EU';
   const key = 'fixture-"error-key';
   for (const status of [401, 403, 429, 503]) {
@@ -9786,6 +9787,10 @@ test('OpenAI discovery keeps the provider reason and only permits the model-list
     if (scopes === 'api.model.read') {
       const fallback = await models;
       assert.ok(fallback.every(({ spec }) => spec.baseUrl === openAIBaseUrl('eu')));
+      assert.deepEqual(
+        fallback.find(({ choice }) => choice.id === 'gpt-6.2-sol')?.spec.cost,
+        openAIModels('eu')[0].cost,
+      );
       assert.deepEqual(
         fallback.map(({ choice }) => choice.id),
         (await backend.catalog('openai', 'api_key')).map(({ choice }) => choice.id),
@@ -10646,7 +10651,7 @@ test('Cloudflare catalogs and streams use only the owned account and gateway wit
               name:
                 url.searchParams.get('page') === '1'
                   ? '@cf/openai/gpt-oss-120b'
-                  : '@cf/moonshotai/kimi-k2.6',
+                  : '@cf/zai-org/glm-5.3',
             },
           ],
           result_info: { total_pages: 2 },
