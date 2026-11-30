@@ -7235,8 +7235,9 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
           field.dispatchEvent(new Event('input', { bubbles: true }));
           await new Promise((resolve) => setTimeout(resolve, 20));
         });
-        await settle(() => currentText === typedDraft && JSON.parse(localStorage.getItem(typedDraftKey) ?? 'null')?.text === typedDraft);
+        await settle(() => currentText === typedDraft);
         await act(async () => root.unmount());
+        assert.equal(JSON.parse(localStorage.getItem(typedDraftKey)).text, typedDraft);
         closed = true;
         root = createRoot(document.getElementById('root'));
         closed = false;
@@ -7244,6 +7245,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         await settle(() => currentText === typedDraft && document.querySelector('[contenteditable]')?.textContent === typedDraft);
         await submit();
         assert.equal(sends.at(-1).text, typedDraft);
+        assert.equal(localStorage.getItem(typedDraftKey), null);
         await assertVisiblePaste(sends.at(-1), typedDraft);
         await act(async () => displayRoot.unmount());
         displayHost.remove();
