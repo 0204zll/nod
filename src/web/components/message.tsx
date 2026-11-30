@@ -594,6 +594,7 @@ export function MessageBubble({
                   if (!chosen.length) setPicked([]);
                 } else if (result === 'unavailable') {
                   setGone(true);
+                  setError('This choice is no longer available.');
                 } else if (result === false) {
                   setError('Your choice could not be sent. Try again.');
                 }

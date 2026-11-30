@@ -15128,7 +15128,7 @@ test(
       const { createCardInteractions } = await import('../src/server/card-interactions.ts');
       await pool.query(`
         CREATE TABLE threads(id uuid PRIMARY KEY, owner_id text NOT NULL);
-        CREATE TABLE turns(id uuid PRIMARY KEY, owner_id text NOT NULL);
+        CREATE TABLE turns(id uuid PRIMARY KEY, owner_id text NOT NULL, status text NOT NULL DEFAULT 'waiting', waiting_reason text, finished_at timestamptz);
         CREATE TABLE messages(id uuid PRIMARY KEY, owner_id text NOT NULL);
         CREATE TABLE tasks(id uuid PRIMARY KEY, owner_id text NOT NULL, revision integer NOT NULL DEFAULT 1);
         CREATE TABLE card_offers (
@@ -15215,9 +15215,16 @@ test(
       assert.equal(expiredResult.ok, false);
       assert.equal(expiredResult.code, 'expired');
 
+      const waitingTurnId = randomUUID();
+      await pool.query(
+        `INSERT INTO turns(id,owner_id,status,waiting_reason)
+         VALUES($1,$2,'waiting','question')`,
+        [waitingTurnId, owner],
+      );
       const dismissId = await store.openInteraction(pool, {
         threadId,
         messageId: messageId3,
+        turnId: waitingTurnId,
         sessionId: taskId,
         options: [
           { id: 'opt-d1', label: 'Draft 1' },
@@ -15229,6 +15236,11 @@ test(
       assert.equal(dismissed.ok, true);
       assert.equal(dismissed.alreadyCancelled, false);
       assert.equal(dismissed.interaction.status, 'cancelled');
+      const turnAfterDismiss = await pool.query<{ status: string }>(
+        'SELECT status FROM turns WHERE id=$1',
+        [waitingTurnId],
+      );
+      assert.equal(turnAfterDismiss.rows[0]?.status, 'cancelled');
       const dismissedAgain = await store.cancelInteraction(pool, dismissId);
       assert.equal(dismissedAgain.ok, true);
       assert.equal(dismissedAgain.alreadyCancelled, true);

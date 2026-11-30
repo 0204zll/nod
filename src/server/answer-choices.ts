@@ -6,8 +6,4 @@ export const pendingAnswerChoicesSql = `m.role='assistant' AND m.answer_choices 
     AND u.status='waiting' AND u.waiting_reason='question' AND u.handoff_browser_id IS NULL
     AND m.id=(SELECT q.id FROM messages q WHERE q.turn_id=u.id AND q.owner_id=u.owner_id AND q.role='assistant'
       ORDER BY q.created_at DESC,q.id DESC LIMIT 1)
-    AND NOT EXISTS (
-      SELECT 1 FROM card_interactions ci
-      WHERE ci.message_id=m.id AND ci.owner_id=m.owner_id AND ci.status IN ('cancelled','expired','superseded')
-    )
     AND NOT ${laterSupersedingTurnSql})`;

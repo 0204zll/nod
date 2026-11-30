@@ -139,7 +139,18 @@ export function AnswerChoices({
 
   async function dismiss() {
     if (locked || pending.current) return;
+    const focused = document.activeElement;
+    const message = root.current?.closest<HTMLElement>('[data-message-id]');
+    const restoreFocus = () => {
+      if (
+        message?.isConnected &&
+        (root.current?.contains(document.activeElement) ||
+          (document.activeElement === document.body && focused && !focused.isConnected))
+      )
+        message.focus({ preventScroll: true });
+    };
     if (!onDismiss) {
+      restoreFocus();
       setSubmitted('unavailable');
       return;
     }
@@ -148,8 +159,9 @@ export function AnswerChoices({
     setError('');
     try {
       const ok = await onDismiss();
-      if (ok && mounted.current) {
-        setSubmitted('unavailable');
+      if (ok) {
+        restoreFocus();
+        if (mounted.current) setSubmitted('unavailable');
         return;
       }
       if (mounted.current) setError('Could not dismiss this prompt. Try again.');

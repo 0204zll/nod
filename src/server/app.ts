@@ -702,6 +702,41 @@ export async function createApp(dependencies: AppDependencies = {}) {
       ...('submitted' in result ? { submitted: result.submitted } : {}),
     };
   });
+  app.post('/api/messages/:id/dismiss', async (request, reply) => {
+    const { id } = z.object({ id: z.uuid() }).parse(request.params);
+    const result = await transaction(async (client) => {
+      await lockThread(client);
+      const found = await client.query<{
+        id: string;
+        turn_id: string | null;
+        answer_choices: unknown;
+      }>(
+        "SELECT id,turn_id,answer_choices FROM messages WHERE id=$1 AND owner_id=$2 AND role='assistant'",
+        [id, ownerId],
+      );
+      const row = found.rows[0];
+      if (!row || !row.answer_choices) return { ok: false as const, code: 'not_found' as const };
+      await client.query(
+        "UPDATE card_interactions SET status='cancelled',updated_at=now() WHERE message_id=$1 AND owner_id=$2 AND status='open'",
+        [id, ownerId],
+      );
+      if (row.turn_id) {
+        await client.query(
+          "UPDATE turns SET status='cancelled',finished_at=now() WHERE id=$1 AND owner_id=$2 AND status='waiting' AND waiting_reason='question'",
+          [row.turn_id, ownerId],
+        );
+      }
+      return { ok: true as const };
+    }, pool);
+    if (!result.ok) {
+      return reply.code(404).send({
+        error: 'Question not found.',
+        code: 'question_not_found',
+      });
+    }
+    refresh();
+    return { messageId: id, status: 'cancelled' };
+  });
   app.post('/api/interactions/:id/dismiss', async (request, reply) => {
     const { id } = z.object({ id: z.uuid() }).parse(request.params);
     const result = await transaction(async (client) => {
