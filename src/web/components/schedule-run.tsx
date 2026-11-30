@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react';
 import type { ScheduleRunPresentation } from '../../shared/presentation';
 import { appPages } from '../../shared/app-links';
+import { describeModelFailure } from '../../shared/model-quota';
+import { ModelFailureInline } from './model-failure';
 import { api, errorMessage } from '../lib/api';
 import { formatDateTime, formatTime, useDateFormat } from '../lib/date-format';
 import { schedulesPath, uncertainScheduleMutation } from '../lib/schedule-reconciliation';
@@ -161,15 +163,31 @@ export function ScheduleRunTrack({ run }: { run: ScheduleRunPresentation }) {
       </ol>
       {failed ? (
         <div className="schedule-run-track-body">
-          <p className="schedule-run-sentence">
-            <CircleAlert size={16} aria-hidden="true" />
-            <span>
-              {late && `Tried at ${time(run.startedAt)}, when Nod was running again. `}
-              {run.reason}
-              {run.reason && !/[.!?]$/.test(run.reason) ? '.' : ''}
-              {run.code && <code className="schedule-run-code">{run.code}</code>}
-            </span>
-          </p>
+          {(() => {
+            const failure = run.reason ? describeModelFailure(run.reason) : undefined;
+            const prefix = late
+              ? `Tried at ${time(run.startedAt)}, when Nod was running again. `
+              : '';
+            if (failure) {
+              return (
+                <div className="schedule-run-sentence">
+                  <CircleAlert size={16} aria-hidden="true" />
+                  <ModelFailureInline failure={failure} prefix={prefix} code={run.code} />
+                </div>
+              );
+            }
+            return (
+              <p className="schedule-run-sentence">
+                <CircleAlert size={16} aria-hidden="true" />
+                <span>
+                  {prefix}
+                  {run.reason}
+                  {run.reason && !/[.!?]$/.test(run.reason) ? '.' : ''}
+                  {run.code && <code className="schedule-run-code">{run.code}</code>}
+                </span>
+              </p>
+            );
+          })()}
           {skipped && (
             <p className="schedule-run-sentence schedule-run-sentence-quiet">{skipped}</p>
           )}

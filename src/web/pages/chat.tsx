@@ -24,6 +24,7 @@ import type {
 } from '../../shared/contracts';
 import type { SuggestedTask, TaskSuggestions } from '../../shared/onboarding';
 import type { TrustView } from '../../shared/trust';
+import { describeModelFailure } from '../../shared/model-quota';
 import { appPages } from '../../shared/app-links';
 import { choiceAnswerText, type QuestionAnswer } from '../../shared/answer-choices';
 import { integrationMetadata, integrationServices } from '../../shared/integrations';
@@ -2797,38 +2798,46 @@ export function Chat({
             !state.chatRecovery &&
             (state.configuration.modelIssue ||
               (modelFailed &&
-                (failedRequest || (modelAdvice && state.configuration.modelAlternative)))) && (
-              <Notice kind="info">
-                {state.configuration.modelIssue
-                  ? `Your model connection needs attention: ${state.configuration.modelIssue.reason.replace(/(?<![.!?])$/, '.')}`
-                  : 'Your model’s last request failed.'}
-                <span className="notice-actions">
-                  {modelAdvice && state.configuration.modelAlternative && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      disabled={recovering || working || sending}
-                      onClick={() => void recover(state.configuration.modelAlternative)}
-                    >
-                      Use {state.configuration.modelAlternative.label}
-                    </Button>
-                  )}
-                  {failedRequest && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      disabled={recovering || working || sending}
-                      onClick={() => void recover()}
-                    >
-                      Try again
-                    </Button>
-                  )}
-                  {modelAdvice && <a href="/settings/models">{appPages['/settings/models']}</a>}
-                </span>
-              </Notice>
-            )}
+                (failedRequest || (modelAdvice && state.configuration.modelAlternative)))) &&
+            (() => {
+              const issueSummary = state.configuration.modelIssue
+                ? describeModelFailure(state.configuration.modelIssue.reason)
+                : undefined;
+              return (
+                <Notice kind="info">
+                  {state.configuration.modelIssue
+                    ? issueSummary
+                      ? `Your model connection needs attention: ${issueSummary.title}.`
+                      : `Your model connection needs attention: ${state.configuration.modelIssue.reason.replace(/(?<![.!?])$/, '.')}`
+                    : 'Your model’s last request failed.'}
+                  <span className="notice-actions">
+                    {modelAdvice && state.configuration.modelAlternative && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        disabled={recovering || working || sending}
+                        onClick={() => void recover(state.configuration.modelAlternative)}
+                      >
+                        Use {state.configuration.modelAlternative.label}
+                      </Button>
+                    )}
+                    {failedRequest && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={recovering || working || sending}
+                        onClick={() => void recover()}
+                      >
+                        Try again
+                      </Button>
+                    )}
+                    {modelAdvice && <a href="/settings/models">{appPages['/settings/models']}</a>}
+                  </span>
+                </Notice>
+              );
+            })()}
           {spendingPaused && trust?.limit && (
             <Notice kind="info">
               You reached your {money(trust.limit.monthlyUsd)} monthly spending limit. Raise or
