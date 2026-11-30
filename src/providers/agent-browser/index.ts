@@ -715,6 +715,7 @@ export function createAgentBrowserComputer(options: {
     state: BrowserState,
     request: Record<string, unknown>,
     operation: () => Promise<T>,
+    readOnly = false,
   ): Promise<T> {
     const action = String(request.action);
     try {
@@ -723,6 +724,7 @@ export function createAgentBrowserComputer(options: {
       if (
         action === 'close' ||
         action === 'tab_close' ||
+        readOnly ||
         isReadOnlyAction(request) ||
         error instanceof DaemonCommandError ||
         error instanceof BrowserActionError
@@ -736,15 +738,30 @@ export function createAgentBrowserComputer(options: {
   async function command(
     state: BrowserState,
     request: Record<string, unknown>,
-    options: { signal?: AbortSignal; maxBytes?: number; timeoutMs?: number } = {},
+    options: {
+      signal?: AbortSignal;
+      maxBytes?: number;
+      timeoutMs?: number;
+      readOnly?: boolean;
+    } = {},
   ): Promise<Record<string, unknown>> {
     options.signal?.throwIfAborted();
     const action = String(request.action);
     if (state.socket && !['tab_switch', 'tab_close', 'close'].includes(action))
       await followTabs(state, options.signal);
     if (state.socket) {
-      const result = await drainInterruptedCommand(state, request, () =>
-        requestDaemon(state.socket!, request, options.signal, options.timeoutMs, options.maxBytes),
+      const result = await drainInterruptedCommand(
+        state,
+        request,
+        () =>
+          requestDaemon(
+            state.socket!,
+            request,
+            options.signal,
+            options.timeoutMs,
+            options.maxBytes,
+          ),
+        options.readOnly,
       );
       if (action === 'close') {
         const started = Date.now();
@@ -849,8 +866,9 @@ export function createAgentBrowserComputer(options: {
     state: BrowserState,
     script: string,
     signal?: AbortSignal,
+    options: { readOnly?: boolean } = {},
   ): Promise<unknown> {
-    return (await command(state, { action: 'evaluate', script }, { signal })).result;
+    return (await command(state, { action: 'evaluate', script }, { signal, ...options })).result;
   }
 
   async function observationCommand(
@@ -1042,7 +1060,7 @@ export function createAgentBrowserComputer(options: {
   ) {
     const [width, height] = z
       .tuple([z.number().positive(), z.number().positive()])
-      .parse(await evaluate(state, '[innerWidth, innerHeight]', signal));
+      .parse(await evaluate(state, '[innerWidth, innerHeight]', signal, { readOnly: true }));
     const move = (point: { x: number; y: number }) =>
       command(
         state,
@@ -1511,7 +1529,7 @@ export function createAgentBrowserComputer(options: {
         }
       }
       if (!url && !target) {
-        const type = await evaluate(state, 'document.contentType', signal);
+        const type = await evaluate(state, 'document.contentType', signal, { readOnly: true });
         if (type === 'application/pdf') url = current;
         else {
           await downloadChannel();
@@ -2215,15 +2233,7 @@ export function createAgentBrowserComputer(options: {
       if (input.type === 'mouse') {
         const [width, height] = (state.pageSize ??= z
           .tuple([z.number().positive(), z.number().positive()])
-          .parse(
-            (
-              await requestDaemon(
-                socket,
-                { action: 'evaluate', script: '[innerWidth, innerHeight]' },
-                signal,
-              )
-            ).result,
-          ));
+          .parse(await evaluate(state, '[innerWidth, innerHeight]', signal, { readOnly: true })));
         await requestDaemon(
           socket,
           { action: 'mousemove', x: Math.round(input.x * width), y: Math.round(input.y * height) },
@@ -2256,17 +2266,12 @@ export function createAgentBrowserComputer(options: {
         .nullable()
         .catch(null)
         .parse(
-          (
-            await requestDaemon(
-              socket,
-              {
-                action: 'evaluate',
-                script:
-                  "(() => { const field = document.activeElement; if (!(field instanceof HTMLInputElement)) return null; if (field.type === 'password') return [location.origin, field.value, [...document.querySelectorAll('input[type=\"password\"]')].indexOf(field)]; return ['email', 'text', 'tel'].includes(field.type) ? [location.origin, field.value, null] : null; })()",
-              },
-              signal,
-            ).catch(() => ({ result: null }))
-          ).result,
+          await evaluate(
+            state,
+            "(() => { const field = document.activeElement; if (!(field instanceof HTMLInputElement)) return null; if (field.type === 'password') return [location.origin, field.value, [...document.querySelectorAll('input[type=\"password\"]')].indexOf(field)]; return ['email', 'text', 'tel'].includes(field.type) ? [location.origin, field.value, null] : null; })()",
+            signal,
+            { readOnly: true },
+          ).catch(() => null),
         );
       if (!read?.[1]) return;
       const [origin, value, field] = read;
