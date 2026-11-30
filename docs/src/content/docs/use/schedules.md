@@ -20,6 +20,12 @@ A schedule runs **One time** or is **Recurring**. Nod tells you when it's saved 
 
 When you tell Nod a check is part of your routine, ask about a change you are waiting for, such as a price drop, or ask for the same check again, Nod can suggest a schedule at the end of the result, such as “Want me to check every weekday at 8?” Reply to accept it or give a different time. It doesn't suggest one after quick lookups such as the weather, or after one-off questions.
 
+### Get results on your phone
+
+When you save a new schedule and haven't connected Telegram or WhatsApp yet, Nod asks "Get the result on your phone too?" In chat, the question appears as its own card after Nod's answer. After you schedule a finished task from **Tasks**, it appears under the "Scheduled" confirmation. Select **Telegram** or **WhatsApp** to open that channel's setup in **Channels**, where you connect it yourself. The question never connects anything or changes the schedule.
+
+Select **Not now** to stop the question for good. Nod also stops asking once a channel is connected, and removes a question it already showed. It doesn't ask when Nod finds you already have the same schedule, when you change a schedule, or for schedules saved by scheduled runs or background work. If you don't answer, the chat card stays under Nod's answer until you answer it or save another new schedule in chat, which moves it under the newer answer. After the **Tasks** form, the question stays until you answer it, leave **Tasks** or Nod shows another notice there.
+
 Nod uses your time zone, saved from your browser the first time you use Nod. Change it in **Settings → General**. If Nod doesn't know your time zone, it asks.
 
 ## Change, pause or delete a schedule
