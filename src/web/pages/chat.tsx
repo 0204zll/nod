@@ -2564,7 +2564,7 @@ export function Chat({
                         const target = cardQuestions.get(message.id) ?? message;
                         const replying = (id?: string) => id === message.id || id === target.id;
                         const clearReply = () => {
-                          if (replying(replyTo?.id))
+                          if (!composer.current?.hasDraft())
                             setReplyTo((current) => (replying(current?.id) ? null : current));
                         };
                         const interactionId = target.interaction?.id;

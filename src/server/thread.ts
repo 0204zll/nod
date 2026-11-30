@@ -1134,7 +1134,12 @@ async function withdraw(client: PoolClient, turnIds: string[], wholeRequest: boo
 export async function cancelTurns(
   client: PoolClient,
   threadId: string,
-  scope: { sessionId?: string; background?: boolean; withdrawRequest?: boolean } = {},
+  scope: {
+    sessionId?: string;
+    background?: boolean;
+    withdrawRequest?: boolean;
+    withdrawWholeRequest?: boolean;
+  } = {},
   analytics?: CaptureAnalytics,
   actor: 'owner' | 'agent' = 'owner',
 ) {
@@ -1161,7 +1166,7 @@ export async function cancelTurns(
     await withdraw(
       client,
       candidates.rows.flatMap(({ id, live }) => (live && stopped.has(id) ? [id] : [])),
-      true,
+      scope.withdrawWholeRequest !== false,
     );
   }
   const taskIds = (

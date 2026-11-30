@@ -73,6 +73,7 @@ import { registerWorkAdmission, type WorkAdmission } from './work-admission.ts';
 import { registerAnalyticsRoutes, snapshotAnalytics, type CaptureAnalytics } from './analytics.ts';
 import { messagePreview } from './message-preview.ts';
 import { validateRequestText } from './request-text.ts';
+import { confirmationChangedEvent } from './approvals.ts';
 import { createCardInteractions } from './card-interactions.ts';
 
 const messageFields = `m.id,m.role,m.text,CASE WHEN m.role='user' THEN m.display_text END AS "displayText",m.audio_caption AS "audioCaption",m.turn_id AS "turnId",m.created_at AS "createdAt",m.attachments,m.stream_id AS "streamId",m.reaction,m.assistant_reaction AS "assistantReaction",m.reply_to_message_id AS "replyToMessageId",m.suggestions,m.presentation,m.answer_choices AS "answerChoices",(${pendingAnswerChoicesSql}) AS "answerChoicesPending",
@@ -719,35 +720,18 @@ export async function createApp(dependencies: AppDependencies = {}) {
     if (expired.rows.length) {
       afterCommit(client, () => {
         for (const row of expired.rows) {
-          if (
-            row.source !== 'user' &&
-            row.source !== 'schedule' &&
-            row.source !== 'event' &&
-            row.source !== 'resume' &&
-            row.source !== 'task'
-          )
-            continue;
-          capture?.({
-            event: 'confirmation_changed',
-            properties: {
-              status: 'expired',
-              action_kind:
-                row.action === 'NOD_browser'
-                  ? 'browser'
-                  : row.action === 'NOD_vault_allow'
-                    ? 'sign_in'
-                    : row.action.startsWith('NOD_memory_')
-                      ? 'memory'
-                      : row.action.startsWith('NOD_')
-                        ? 'settings'
-                        : 'app',
-              source: row.source,
-            },
-          });
+          const event = confirmationChangedEvent('expired', row.action, row.source);
+          if (event) capture?.(event);
         }
       });
     }
-    return cancelTurns(client, threadId, { sessionId, withdrawRequest: false }, capture, 'owner');
+    return cancelTurns(
+      client,
+      threadId,
+      { sessionId, withdrawRequest: true, withdrawWholeRequest: false },
+      capture,
+      'owner',
+    );
   }
   app.post('/api/messages/:id/dismiss', async (request, reply) => {
     const { id } = z.object({ id: z.uuid() }).parse(request.params);
