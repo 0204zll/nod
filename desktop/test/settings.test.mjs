@@ -758,7 +758,7 @@ async function runningDesktop(
     },
     protocol: { registerSchemesAsPrivileged() {} },
     dialog: {
-      showMessageBox: async (options) => prompt(options),
+      showMessageBox: async (...args) => prompt(args.at(-1)),
       showOpenDialog: async () => openDialog(),
     },
     Menu: {
@@ -2116,6 +2116,89 @@ test('a WSL install still waiting for a restart shows the restart step instead o
     assert.doesNotMatch(log, /WSL install failed/);
   } finally {
     await f.close();
+  }
+});
+
+test('an install from before this version without WSL is asked once more when a chat window opens', async (t) => {
+  const prompts = [];
+  let wslWorks = false;
+  const launch = (storedProfile) =>
+    runningDesktop(
+      t,
+      async (resource) =>
+        new URL(resource).pathname === '/api/session'
+          ? Response.json({
+              settings: { usageData: true, onboardingCompleted: true },
+              analytics: { enabled: true },
+            })
+          : Response.json({ ok: true }),
+      {
+        initialState: 'fresh',
+        platform: 'win32',
+        packaged: true,
+        buildMetadata: { release: true },
+        allowStart: true,
+        storedProfile,
+        prompt: async (options) => {
+          prompts.push(options);
+          return { response: 1 };
+        },
+        prepareRuntime: async () => {
+          if (wslWorks) return { environment: {} };
+          throw Object.assign(new Error('Synthetic WSL missing'), { code: 'NOD_WSL_REQUIRED' });
+        },
+      },
+    );
+  const opened = async (f, phase) => {
+    await f.launch();
+    await f.prepare();
+    await waitFor(() => assert.equal(f.status().runtime?.phase, phase), {
+      attempts: 80,
+      interval: 10,
+    });
+    f.showEngine();
+  };
+  const events = (f) =>
+    f.nativeAnalytics
+      .filter((item) => item.event === 'wsl_install_changed')
+      .map(({ properties: { status, trigger } }) => ({ status, trigger }));
+  const f = await launch();
+  let reopened;
+  let working;
+  try {
+    const marker = join(f.profileRoot, 'wsl-install.json');
+    await mkdir(f.profileRoot, { recursive: true });
+    await writeFile(marker, JSON.stringify({ requestedAt: '2026-11-20T10:00:00.000Z' }));
+    await f.storage.store.save({ onboardingPreferenceStep: 'complete' });
+    await opened(f, 'error');
+    await waitFor(() => assert.equal(prompts.length, 1), { attempts: 80, interval: 10 });
+    await waitFor(
+      () => assert.deepEqual(events(f), [{ status: 'declined', trigger: 'reminder' }]),
+      { attempts: 80, interval: 10 },
+    );
+    const saved = JSON.parse(await readFile(marker, 'utf8'));
+    assert.ok(saved.remindedAt);
+    assert.equal(saved.trigger, undefined);
+    await f.close();
+    reopened = await launch(f.storage);
+    await opened(reopened, 'error');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(prompts.length, 1);
+    await reopened.close();
+    wslWorks = true;
+    working = await launch(f.storage);
+    await opened(working, 'ready');
+    await waitFor(() => assert.equal(working.status().engineReady, true), {
+      attempts: 80,
+      interval: 10,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(prompts.length, 1);
+    assert.deepEqual(events(working), []);
+  } finally {
+    await f.close();
+    await reopened?.close();
+    await working?.close();
   }
 });
 
