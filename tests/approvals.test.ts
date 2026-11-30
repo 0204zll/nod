@@ -2391,7 +2391,9 @@ test(
         const invented = await begin('Email Ana the synthetic invoice.');
         aligned = () => ({ run: true, source: 'message:99', terms: [] });
         await checkWith(invented);
-        assert.deepEqual(unusable(), [{ name: 'TrustCheckUnusable', code: 'basis_rejected' }]);
+        assert.deepEqual(unusable(), [
+          { name: 'TrustCheckUnusable', code: 'basis_rejected:out_of_range' },
+        ]);
         await finish(invented.turnId, 'cancelled');
 
         const declined = await begin('Email Ana the synthetic invoice.');

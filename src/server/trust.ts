@@ -3,7 +3,13 @@ import type { Pool } from 'pg';
 import type { DecisionModel, DecisionQuestion, ModelReview } from '../ports/decisions.ts';
 import { withTurnLock, type TurnRef } from './thread.ts';
 import { turnOrigin, type ApprovalRepeat } from './approvals.ts';
-import { trustBasis, type TrustBasis, type TrustWords } from './trust-basis.ts';
+import {
+  evaluateTrustBasis,
+  trustResponseSchema,
+  validTrustSources,
+  type TrustBasis,
+  type TrustWords,
+} from './trust-basis.ts';
 import {
   ownerInstructionPolicy,
   ownerChatRevision,
@@ -206,31 +212,46 @@ export function createTrust(options: {
       if (JSON.stringify(args) !== encodedArgs)
         throw new Error('The proposed action changed while it was being checked.');
     };
+    const replacesInstruction = Boolean(
+      change && (action === 'NOD_schedule_create' || typeof change.changes.prompt === 'string'),
+    );
+    const sources = validTrustSources(
+      {
+        ...words,
+        action: { name: action, arguments: args },
+      },
+      { replacesInstruction },
+    );
+    const sourceGuidance = sources.length
+      ? `Valid source values for this action when run is true: ${sources.map((value) => JSON.stringify(value)).join(', ')}. Copy the exact source string from that list or the matching entry's source field.`
+      : 'No source can authorize this action right now, so run must be false.';
     const instructions = [
       checkInstructions,
+      sourceGuidance,
       ...(words.scheduledInstructions || change ? [ownerInstructionPolicy] : []),
       ...(rules || 'currentRules' in args ? [rulesInstructions] : []),
     ].join('\n');
     let failed = false;
     const answer = replacementNeedsApproval
       ? { run: false }
-      : await review(instructions, input, signal).catch((error: unknown) => {
-          failed = true;
-          if (!signal?.aborted) logFailure('trust_check_failed', error);
-          return undefined;
-        });
+      : await review(instructions, input, signal, undefined, trustResponseSchema(sources)).catch(
+          (error: unknown) => {
+            failed = true;
+            if (!signal?.aborted) logFailure('trust_check_failed', error);
+            return undefined;
+          },
+        );
     signal?.throwIfAborted();
     unchanged();
-    const cited = trustBasis(answer, {
-      ...words,
-      action: { name: action, arguments: args },
-    });
-    const replacesInstruction =
-      change && (action === 'NOD_schedule_create' || typeof change.changes.prompt === 'string');
-    const basis =
-      replacesInstruction && cited?.kind !== 'message' && cited?.kind !== 'schedule'
-        ? undefined
-        : cited;
+    const evaluated = evaluateTrustBasis(
+      answer,
+      {
+        ...words,
+        action: { name: action, arguments: args },
+      },
+      { replacesInstruction },
+    );
+    const basis = evaluated.basis;
     const instructionChange = change
       ? {
           instructionChange: structuredClone({
@@ -252,10 +273,15 @@ export function createTrust(options: {
         }
       : {};
     const verdict = (answer as { run?: unknown } | undefined)?.run;
-    if (!cited && !failed && verdict !== false)
+    if (!basis && !failed && verdict !== false)
       logFailure('trust_check_unusable', {
         name: 'TrustCheckUnusable',
-        code: verdict === true ? 'basis_rejected' : 'no_answer',
+        code:
+          verdict === true
+            ? evaluated.reason
+              ? `basis_rejected:${evaluated.reason}`
+              : 'basis_rejected'
+            : 'no_answer',
       });
     if (basis) {
       const latest = await context();

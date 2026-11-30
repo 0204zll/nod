@@ -179,8 +179,9 @@ export function createPiMemoryCurator(options: {
         ? crypto.randomUUID()
         : undefined;
       let attempt = 0;
-      const complete = async () => {
+      const complete = async (overrideEffort?: typeof effort) => {
         attempt++;
+        const activeEffort = overrideEffort ?? effort;
         const context: Context = {
           systemPrompt: instructions,
           messages: [
@@ -260,7 +261,7 @@ export function createPiMemoryCurator(options: {
             maxTokens: bounded ? 512 : task === 'ideas' ? 2048 : 8192,
             ...(sessionId ? { sessionId } : {}),
             ...(bounded ? { maxRetries: 0, timeoutMs: 10_000 } : {}),
-            reasoning: effort === 'off' ? undefined : effort,
+            reasoning: activeEffort === 'off' ? undefined : activeEffort,
           });
         } finally {
           const metrics = piUsageMetrics(reply?.usage);
@@ -319,8 +320,8 @@ export function createPiMemoryCurator(options: {
         capturePiModelCall(options.traces, call, { source: 'curator', task });
         return reply;
       };
-      const reply = await retryAssistantCall(
-        complete,
+      let reply = await retryAssistantCall(
+        () => complete(),
         {
           enabled: options.retry !== false && task !== 'vision' && task !== 'ideas' && !bounded,
           maxRetries: 2,
@@ -328,6 +329,10 @@ export function createPiMemoryCurator(options: {
         },
         signal,
       );
+      if (reply.stopReason === 'length' && task === 'review' && !signal?.aborted) {
+        const lighter = lightestEffort(getSupportedThinkingLevels(model));
+        if (lighter !== effort) reply = await complete(lighter);
+      }
       if (
         reply.stopReason === 'error' ||
         reply.stopReason === 'aborted' ||
