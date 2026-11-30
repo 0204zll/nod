@@ -15236,11 +15236,6 @@ test(
       assert.equal(dismissed.ok, true);
       assert.equal(dismissed.alreadyCancelled, false);
       assert.equal(dismissed.interaction.status, 'cancelled');
-      const turnAfterDismiss = await pool.query<{ status: string }>(
-        'SELECT status FROM turns WHERE id=$1',
-        [waitingTurnId],
-      );
-      assert.equal(turnAfterDismiss.rows[0]?.status, 'cancelled');
       const dismissedAgain = await store.cancelInteraction(pool, dismissId);
       assert.equal(dismissedAgain.ok, true);
       assert.equal(dismissedAgain.alreadyCancelled, true);

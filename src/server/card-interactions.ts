@@ -308,12 +308,6 @@ export function createCardInteractions(pool: Pool, ownerId: string) {
       "UPDATE card_interactions SET status='cancelled',updated_at=now() WHERE id=$1 AND owner_id=$2",
       [interactionId, ownerId],
     );
-    if (row.turn_id) {
-      await client.query(
-        "UPDATE turns SET status='cancelled',finished_at=now() WHERE id=$1 AND owner_id=$2 AND status='waiting' AND waiting_reason='question'",
-        [row.turn_id, ownerId],
-      );
-    }
     return { ok: true, alreadyCancelled: false, interaction: record('cancelled') };
   }
 

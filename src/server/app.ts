@@ -31,8 +31,10 @@ import { events, refresh, type ServerEvent } from './events.ts';
 import { transaction } from './transaction.ts';
 import { artifactView, localArtifacts, type ArtifactService } from './artifacts.ts';
 import {
+  abortTurns,
   activeHandoffSql,
   activeThread,
+  cancelTurns,
   chatRecovery,
   lockThread,
   ownerStarted,
@@ -702,60 +704,102 @@ export async function createApp(dependencies: AppDependencies = {}) {
       ...('submitted' in result ? { submitted: result.submitted } : {}),
     };
   });
+  async function cancelDismissedSession(
+    client: PoolClient,
+    threadId: string,
+    sessionId: string,
+    capture: CaptureAnalytics | undefined,
+  ) {
+    await client.query(
+      `UPDATE approvals a SET status='expired' FROM turns u
+       WHERE u.id=a.turn_id AND u.owner_id=a.owner_id AND a.owner_id=$1 AND u.session_id=$2 AND a.status='pending'`,
+      [ownerId, sessionId],
+    );
+    return cancelTurns(client, threadId, { sessionId, withdrawRequest: true }, capture, 'owner');
+  }
   app.post('/api/messages/:id/dismiss', async (request, reply) => {
     const { id } = z.object({ id: z.uuid() }).parse(request.params);
+    const capture = snapshotAnalytics(dependencies.analytics);
     const result = await transaction(async (client) => {
-      await lockThread(client);
+      const thread = await lockThread(client);
       const found = await client.query<{
         id: string;
-        turn_id: string | null;
-        answer_choices: unknown;
+        session_id: string | null;
+        pending: boolean;
       }>(
-        "SELECT id,turn_id,answer_choices FROM messages WHERE id=$1 AND owner_id=$2 AND role='assistant'",
-        [id, ownerId],
+        `SELECT m.id,u.session_id,(${pendingAnswerChoicesSql}) AS pending
+         FROM messages m
+         LEFT JOIN turns u ON u.id=m.turn_id AND u.owner_id=m.owner_id
+         WHERE m.id=$1 AND m.owner_id=$2 AND m.thread_id=$3 AND m.role='assistant' AND m.answer_choices IS NOT NULL`,
+        [id, ownerId, thread.id],
       );
       const row = found.rows[0];
-      if (!row || !row.answer_choices) return { ok: false as const, code: 'not_found' as const };
+      if (!row) return { ok: false as const, code: 'not_found' as const };
+      if (!row.pending || !row.session_id)
+        return { ok: false as const, code: 'unavailable' as const };
       await client.query(
         "UPDATE card_interactions SET status='cancelled',updated_at=now() WHERE message_id=$1 AND owner_id=$2 AND status='open'",
         [id, ownerId],
       );
-      if (row.turn_id) {
-        await client.query(
-          "UPDATE turns SET status='cancelled',finished_at=now() WHERE id=$1 AND owner_id=$2 AND status='waiting' AND waiting_reason='question'",
-          [row.turn_id, ownerId],
-        );
-      }
-      return { ok: true as const };
+      const cancelled = await cancelDismissedSession(client, thread.id, row.session_id, capture);
+      return { ok: true as const, cancelled };
     }, pool);
     if (!result.ok) {
-      return reply.code(404).send({
-        error: 'Question not found.',
-        code: 'question_not_found',
+      const status = result.code === 'not_found' ? 404 : 409;
+      return reply.code(status).send({
+        error:
+          result.code === 'unavailable'
+            ? 'This question is no longer open.'
+            : 'Question not found.',
+        code: result.code === 'unavailable' ? 'question_unavailable' : 'question_not_found',
       });
     }
+    abortTurns(result.cancelled.ids);
+    await Promise.allSettled(
+      result.cancelled.browsers.map((browserId) => dependencies.computer?.clear(browserId)),
+    );
     refresh();
     return { messageId: id, status: 'cancelled' };
   });
   app.post('/api/interactions/:id/dismiss', async (request, reply) => {
     const { id } = z.object({ id: z.uuid() }).parse(request.params);
+    const capture = snapshotAnalytics(dependencies.analytics);
     const result = await transaction(async (client) => {
-      await lockThread(client);
-      return cardInteractions.cancelInteraction(client, id);
+      const thread = await lockThread(client);
+      const cancelledInteraction = await cardInteractions.cancelInteraction(client, id);
+      if (!cancelledInteraction.ok || cancelledInteraction.alreadyCancelled) {
+        return { cancelledInteraction, cancelled: null };
+      }
+      const cancelled = await cancelDismissedSession(
+        client,
+        thread.id,
+        cancelledInteraction.interaction.sessionId,
+        capture,
+      );
+      return { cancelledInteraction, cancelled };
     }, pool);
-    if (!result.ok) {
-      const status = result.code === 'not_found' ? 404 : 409;
+    if (!result.cancelledInteraction.ok) {
+      const status = result.cancelledInteraction.code === 'not_found' ? 404 : 409;
       return reply.code(status).send({
-        error: result.code === 'closed' ? 'This card is no longer open.' : 'Interaction not found.',
-        code: `interaction_${result.code}`,
-        status: result.status,
+        error:
+          result.cancelledInteraction.code === 'closed'
+            ? 'This card is no longer open.'
+            : 'Interaction not found.',
+        code: `interaction_${result.cancelledInteraction.code}`,
+        status: result.cancelledInteraction.status,
       });
+    }
+    if (result.cancelled) {
+      abortTurns(result.cancelled.ids);
+      await Promise.allSettled(
+        result.cancelled.browsers.map((browserId) => dependencies.computer?.clear(browserId)),
+      );
     }
     refresh();
     return {
-      interactionId: result.interaction.id,
-      status: result.interaction.status,
-      alreadyCancelled: result.alreadyCancelled,
+      interactionId: result.cancelledInteraction.interaction.id,
+      status: result.cancelledInteraction.interaction.status,
+      alreadyCancelled: result.cancelledInteraction.alreadyCancelled,
     };
   });
   app.post('/api/conversation/restart-context', async (request) => {

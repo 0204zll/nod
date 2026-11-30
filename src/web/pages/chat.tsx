@@ -2581,7 +2581,8 @@ export function Chat({
                           return true;
                         } catch (caught) {
                           const code = (caught as { code?: string })?.code;
-                          if (code === 'question_not_found') return true;
+                          if (code === 'question_not_found' || code === 'question_unavailable')
+                            return true;
                           throw caught;
                         }
                       }}
