@@ -139,6 +139,7 @@ import { untrustedBlock } from '../shared/untrusted.ts';
 import { createProactivity } from './proactivity.ts';
 import {
   connectionSources,
+  connectionToolsId,
   createConnectionSources,
   type AppAccount,
   type AppTool,
@@ -1457,7 +1458,10 @@ async function initializeApplication(
     wake: triage.recordEvent,
     settle: () => proactivity.due(),
     lockActivity: (client) => lockProactivity(client, ownerId),
-    removeActivity: (id, client) => proactivity.forgetSource(`connections:${id}`, client),
+    removeActivity: async (id, client) => {
+      await proactivity.forgetSource(`${connectionSources}:${id}`, client);
+      await proactivity.forgetSource(`${connectionSources}:${connectionToolsId(id)}`, client);
+    },
     refresh,
     baseUrl: publicOrigin,
     callbackReturnTo: desktopMode ? 'window' : undefined,
