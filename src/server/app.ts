@@ -17,7 +17,7 @@ import { messageInput, registerAudioMessages } from './audio-messages.ts';
 import { messageTooLongError } from '../shared/message-limits.ts';
 import type { ServerResponse } from 'node:http';
 import { z } from 'zod';
-import { pool } from './db.ts';
+import { cancellationTransaction, pool } from './db.ts';
 import {
   accessOrigin,
   authToken,
@@ -28,7 +28,7 @@ import {
   port,
 } from './config.ts';
 import { events, refresh, type ServerEvent } from './events.ts';
-import { transaction } from './transaction.ts';
+import { afterCommit, transaction } from './transaction.ts';
 import { artifactView, localArtifacts, type ArtifactService } from './artifacts.ts';
 import {
   abortTurns,
@@ -710,17 +710,49 @@ export async function createApp(dependencies: AppDependencies = {}) {
     sessionId: string,
     capture: CaptureAnalytics | undefined,
   ) {
-    await client.query(
+    const expired = await client.query<{ action: string; source: string }>(
       `UPDATE approvals a SET status='expired' FROM turns u
-       WHERE u.id=a.turn_id AND u.owner_id=a.owner_id AND a.owner_id=$1 AND u.session_id=$2 AND a.status='pending'`,
+       WHERE u.id=a.turn_id AND u.owner_id=a.owner_id AND a.owner_id=$1 AND u.session_id=$2 AND a.status='pending'
+       RETURNING a.action,u.source`,
       [ownerId, sessionId],
     );
-    return cancelTurns(client, threadId, { sessionId, withdrawRequest: true }, capture, 'owner');
+    if (expired.rows.length) {
+      afterCommit(client, () => {
+        for (const row of expired.rows) {
+          if (
+            row.source !== 'user' &&
+            row.source !== 'schedule' &&
+            row.source !== 'event' &&
+            row.source !== 'resume' &&
+            row.source !== 'task'
+          )
+            continue;
+          capture?.({
+            event: 'confirmation_changed',
+            properties: {
+              status: 'expired',
+              action_kind:
+                row.action === 'NOD_browser'
+                  ? 'browser'
+                  : row.action === 'NOD_vault_allow'
+                    ? 'sign_in'
+                    : row.action.startsWith('NOD_memory_')
+                      ? 'memory'
+                      : row.action.startsWith('NOD_')
+                        ? 'settings'
+                        : 'app',
+              source: row.source,
+            },
+          });
+        }
+      });
+    }
+    return cancelTurns(client, threadId, { sessionId, withdrawRequest: false }, capture, 'owner');
   }
   app.post('/api/messages/:id/dismiss', async (request, reply) => {
     const { id } = z.object({ id: z.uuid() }).parse(request.params);
     const capture = snapshotAnalytics(dependencies.analytics);
-    const result = await transaction(async (client) => {
+    const result = await cancellationTransaction(async (client) => {
       const thread = await lockThread(client);
       const found = await client.query<{
         id: string;
@@ -764,10 +796,19 @@ export async function createApp(dependencies: AppDependencies = {}) {
   app.post('/api/interactions/:id/dismiss', async (request, reply) => {
     const { id } = z.object({ id: z.uuid() }).parse(request.params);
     const capture = snapshotAnalytics(dependencies.analytics);
-    const result = await transaction(async (client) => {
+    const result = await cancellationTransaction(async (client) => {
       const thread = await lockThread(client);
       const cancelledInteraction = await cardInteractions.cancelInteraction(client, id);
       if (!cancelledInteraction.ok || cancelledInteraction.alreadyCancelled) {
+        return { cancelledInteraction, cancelled: null };
+      }
+      const pending = await client.query<{ pending: boolean }>(
+        `SELECT (${pendingAnswerChoicesSql}) AS pending
+         FROM messages m
+         WHERE m.id=$1 AND m.owner_id=$2 AND m.thread_id=$3`,
+        [cancelledInteraction.interaction.messageId, ownerId, thread.id],
+      );
+      if (!pending.rows[0]?.pending) {
         return { cancelledInteraction, cancelled: null };
       }
       const cancelled = await cancelDismissedSession(
