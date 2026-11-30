@@ -695,17 +695,35 @@ export function createAgentBrowserComputer(options: {
     await saveState(state);
   }
 
+  const readOnlyActions = new Set([
+    'url',
+    'snapshot',
+    'screenshot',
+    'tab_list',
+    'cdp_url',
+    'isenabled',
+    'getattribute',
+    'boundingbox',
+  ]);
+
+  function isReadOnlyAction(request: Record<string, unknown>) {
+    const action = String(request.action);
+    return readOnlyActions.has(action) || (action === 'dialog' && request.response === 'status');
+  }
+
   async function drainInterruptedCommand<T>(
     state: BrowserState,
-    action: string,
+    request: Record<string, unknown>,
     operation: () => Promise<T>,
   ): Promise<T> {
+    const action = String(request.action);
     try {
       return await operation();
     } catch (error) {
       if (
         action === 'close' ||
         action === 'tab_close' ||
+        isReadOnlyAction(request) ||
         error instanceof DaemonCommandError ||
         error instanceof BrowserActionError
       )
@@ -725,7 +743,7 @@ export function createAgentBrowserComputer(options: {
     if (state.socket && !['tab_switch', 'tab_close', 'close'].includes(action))
       await followTabs(state, options.signal);
     if (state.socket) {
-      const result = await drainInterruptedCommand(state, action, () =>
+      const result = await drainInterruptedCommand(state, request, () =>
         requestDaemon(state.socket!, request, options.signal, options.timeoutMs, options.maxBytes),
       );
       if (action === 'close') {
@@ -765,7 +783,7 @@ export function createAgentBrowserComputer(options: {
     };
     const window = action === 'close' ? undefined : await openWindow(state);
     try {
-      const result = await drainInterruptedCommand(state, action, () =>
+      const result = await drainInterruptedCommand(state, request, () =>
         run(
           executable,
           [...attach, ...(action === 'close' ? ['close'] : ['open', String(request.url)])],
@@ -791,7 +809,7 @@ export function createAgentBrowserComputer(options: {
               ? new DaemonCommandError()
               : undefined;
       if (action === 'navigate') {
-        await drainInterruptedCommand(state, 'connect', () =>
+        await drainInterruptedCommand(state, { action: 'connect' }, () =>
           daemonSocket(state, options.signal),
         ).catch((error: unknown) => {
           if (!failed) throw error;
@@ -2197,7 +2215,15 @@ export function createAgentBrowserComputer(options: {
       if (input.type === 'mouse') {
         const [width, height] = (state.pageSize ??= z
           .tuple([z.number().positive(), z.number().positive()])
-          .parse(await evaluate(state, '[innerWidth, innerHeight]', signal)));
+          .parse(
+            (
+              await requestDaemon(
+                socket,
+                { action: 'evaluate', script: '[innerWidth, innerHeight]' },
+                signal,
+              )
+            ).result,
+          ));
         await requestDaemon(
           socket,
           { action: 'mousemove', x: Math.round(input.x * width), y: Math.round(input.y * height) },
@@ -2230,11 +2256,17 @@ export function createAgentBrowserComputer(options: {
         .nullable()
         .catch(null)
         .parse(
-          await evaluate(
-            state,
-            "(() => { const field = document.activeElement; if (!(field instanceof HTMLInputElement)) return null; if (field.type === 'password') return [location.origin, field.value, [...document.querySelectorAll('input[type=\"password\"]')].indexOf(field)]; return ['email', 'text', 'tel'].includes(field.type) ? [location.origin, field.value, null] : null; })()",
-            signal,
-          ).catch(() => null),
+          (
+            await requestDaemon(
+              socket,
+              {
+                action: 'evaluate',
+                script:
+                  "(() => { const field = document.activeElement; if (!(field instanceof HTMLInputElement)) return null; if (field.type === 'password') return [location.origin, field.value, [...document.querySelectorAll('input[type=\"password\"]')].indexOf(field)]; return ['email', 'text', 'tel'].includes(field.type) ? [location.origin, field.value, null] : null; })()",
+              },
+              signal,
+            ).catch(() => ({ result: null }))
+          ).result,
         );
       if (!read?.[1]) return;
       const [origin, value, field] = read;
@@ -2314,6 +2346,7 @@ export function createAgentBrowserComputer(options: {
           checked = Date.now();
           origin = pageOrigin(await currentUrl(state, signal).catch(() => undefined));
         }
+        if (!open) break;
         if (!state.injecting && !(await privateDocumentOpen(state, signal)))
           yield { image: Buffer.from(frame.data, 'base64'), ...(origin ? { origin } : {}) };
         if (socket.readyState === WebSocket.OPEN)

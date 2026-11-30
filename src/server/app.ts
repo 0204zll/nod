@@ -1081,9 +1081,14 @@ export async function createApp(dependencies: AppDependencies = {}) {
         }
         reply.raw.write(length);
         if (!reply.raw.write(next.value.image))
-          await new Promise((resolve) => {
-            reply.raw.once('drain', resolve);
-            reply.raw.once('close', resolve);
+          await new Promise<void>((resolve) => {
+            const done = () => {
+              reply.raw.off('drain', done);
+              reply.raw.off('close', done);
+              resolve();
+            };
+            reply.raw.once('drain', done);
+            reply.raw.once('close', done);
           });
         await acknowledge;
         if (controller.signal.aborted) break;
