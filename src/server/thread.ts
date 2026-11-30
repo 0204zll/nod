@@ -21,7 +21,7 @@ import {
 } from '../shared/answer-choices.ts';
 import { logFailure } from './failure-log.ts';
 import { cancelTurnOperations } from './turn-cancellation.ts';
-import { modelFailureReason, modelQuotaFailure } from '../shared/model-quota.ts';
+import { modelFailureAdvice, modelFailureReason } from '../shared/model-quota.ts';
 import { appPages } from '../shared/app-links.ts';
 import { errorCode } from '../shared/error-code.ts';
 import { loopbackHost } from '../shared/loopback.ts';
@@ -1570,33 +1570,6 @@ async function finishTurn(
 
 const interrupted = 'Interrupted.';
 
-function modelRecoveryAdvice(text: string) {
-  const quota = modelQuotaFailure(text);
-  if (quota?.kind === 'credits_depleted')
-    return 'This account has no prepayment credits. Add credits with the provider or choose another connection.';
-  if (quota?.kind === 'zero_quota')
-    return 'This account has no quota for this model. Check its access or choose another model.';
-  const oversized = text.match(
-    /\brequest too large\b.{0,250}?\btokens per minute\s*\(TPM\):\s*Limit\s+(\d{1,9}),\s*Requested\s+(\d{1,9})/is,
-  );
-  if (oversized && Number(oversized[1]) > 0 && Number(oversized[2]) > Number(oversized[1]))
-    return 'Shorten the conversation or choose a model with a higher tokens-per-minute limit.';
-  if (quota?.kind !== 'daily_quota') return '';
-  const seconds = (quota.retryAfterMs ?? 0) / 1000;
-  if (!seconds) return 'Check this connection’s daily limit or choose another model.';
-  const amount =
-    seconds < 60
-      ? seconds
-      : seconds < 3600
-        ? Math.ceil(seconds / 60)
-        : seconds < 172800
-          ? Math.ceil(seconds / 3600)
-          : Math.ceil(seconds / 86400);
-  const unit =
-    seconds < 60 ? 'second' : seconds < 3600 ? 'minute' : seconds < 172800 ? 'hour' : 'day';
-  return `The provider's retry delay is about ${amount} ${unit}${amount === 1 ? '' : 's'}. Check its daily limit or choose another model.`;
-}
-
 const offlineCause =
   /\(transport cause: (ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ENETDOWN)\)\s*\[request phase: [^\]]*\]$/;
 const offlineHint = `Scheduled tasks run only while this computer is awake and online. To keep them running while it sleeps, [run Nod on a server](https://nod.n8n.io/docs/deploy/self-host/).`;
@@ -1674,7 +1647,7 @@ async function scheduleRunNotice(
 function failureText(error: unknown) {
   let text = error instanceof Error ? error.message || error.name : String(error);
   if (error instanceof ModelRequestError) text = modelFailureReason(text);
-  const advice = error instanceof ModelRequestError ? modelRecoveryAdvice(text) : '';
+  const advice = error instanceof ModelRequestError ? modelFailureAdvice(text) : '';
   const safe = redactSecretText(text).trim().slice(0, 2_000);
   if (!advice || safe.length + advice.length >= 2_000) return safe || 'Unknown error.';
   return `${safe} ${advice}`;
