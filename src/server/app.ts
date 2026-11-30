@@ -702,6 +702,27 @@ export async function createApp(dependencies: AppDependencies = {}) {
       ...('submitted' in result ? { submitted: result.submitted } : {}),
     };
   });
+  app.post('/api/interactions/:id/dismiss', async (request, reply) => {
+    const { id } = z.object({ id: z.uuid() }).parse(request.params);
+    const result = await transaction(async (client) => {
+      await lockThread(client);
+      return cardInteractions.cancelInteraction(client, id);
+    }, pool);
+    if (!result.ok) {
+      const status = result.code === 'not_found' ? 404 : 409;
+      return reply.code(status).send({
+        error: result.code === 'closed' ? 'This card is no longer open.' : 'Interaction not found.',
+        code: `interaction_${result.code}`,
+        status: result.status,
+      });
+    }
+    refresh();
+    return {
+      interactionId: result.interaction.id,
+      status: result.interaction.status,
+      alreadyCancelled: result.alreadyCancelled,
+    };
+  });
   app.post('/api/conversation/restart-context', async (request) => {
     const { threadId, turnId } = z
       .object({ threadId: z.uuid(), turnId: z.uuid() })

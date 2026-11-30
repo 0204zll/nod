@@ -2560,6 +2560,20 @@ export function Chat({
                           setReplyTo((current) => (replying(current?.id) ? null : current));
                         return result.sent;
                       }}
+                      onDismiss={async () => {
+                        const target = cardQuestions.get(message.id) ?? message;
+                        const interactionId = target.interaction?.id;
+                        if (!interactionId || target.interaction?.status !== 'open') return true;
+                        try {
+                          await post(`/api/interactions/${interactionId}/dismiss`, {});
+                          return true;
+                        } catch (caught) {
+                          const code = (caught as { code?: string })?.code;
+                          if (code === 'interaction_closed' || code === 'interaction_not_found')
+                            return true;
+                          throw caught;
+                        }
+                      }}
                       onApprove={
                         message.approval
                           ? async (approved, label) => {

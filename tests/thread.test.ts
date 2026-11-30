@@ -15214,6 +15214,28 @@ test(
       const expiredResult = await store.selectInteraction(pool, expiredId, ['opt-x']);
       assert.equal(expiredResult.ok, false);
       assert.equal(expiredResult.code, 'expired');
+
+      const dismissId = await store.openInteraction(pool, {
+        threadId,
+        messageId: messageId3,
+        sessionId: taskId,
+        options: [
+          { id: 'opt-d1', label: 'Draft 1' },
+          { id: 'opt-d2', label: 'Draft 2' },
+        ],
+        multiple: true,
+      });
+      const dismissed = await store.cancelInteraction(pool, dismissId);
+      assert.equal(dismissed.ok, true);
+      assert.equal(dismissed.alreadyCancelled, false);
+      assert.equal(dismissed.interaction.status, 'cancelled');
+      const dismissedAgain = await store.cancelInteraction(pool, dismissId);
+      assert.equal(dismissedAgain.ok, true);
+      assert.equal(dismissedAgain.alreadyCancelled, true);
+      const afterDismiss = await store.selectInteraction(pool, dismissId, ['opt-d1']);
+      assert.equal(afterDismiss.ok, false);
+      assert.equal(afterDismiss.code, 'closed');
+      assert.equal(afterDismiss.status, 'cancelled');
     } finally {
       await pool.end();
       await admin.query(`DROP SCHEMA ${schema} CASCADE`);
