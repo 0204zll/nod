@@ -8490,7 +8490,18 @@ test(
     const admission = createWorkAdmission();
     admission.pause();
     let paused = false;
-    const f = await appsFixture(t, {}, { admission, paused: async () => paused });
+    let pauseChecks = 0;
+    const f = await appsFixture(
+      t,
+      {},
+      {
+        admission,
+        paused: async () => {
+          pauseChecks++;
+          return paused;
+        },
+      },
+    );
     const selected = await f.connect('gmail');
     const metadata = {
       subject: 'Question about the upcoming planning review '.repeat(10),
@@ -8508,7 +8519,11 @@ test(
       hasMore: false,
       messages: cursor ? [message('112233445566'), message('223344556677')] : [],
     });
+    const beforePoll = pauseChecks;
     await f.service.pollInboxes();
+    assert.equal(pauseChecks, beforePoll + 1);
+    await f.service.pollInboxes();
+    assert.equal(pauseChecks, beforePoll + 1);
     const send = (id: string) =>
       f.app.inject({
         method: 'POST',
