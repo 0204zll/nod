@@ -2564,8 +2564,13 @@ export function Chat({
                         const target = cardQuestions.get(message.id) ?? message;
                         const replying = (id?: string) => id === message.id || id === target.id;
                         const clearReply = () => {
-                          if (!composer.current?.hasDraft())
-                            setReplyTo((current) => (replying(current?.id) ? null : current));
+                          setReplyTo((current) => {
+                            if (!replying(current?.id)) return current;
+                            if (!composer.current?.hasDraft()) return null;
+                            if (!current?.answerQuestion) return current;
+                            const { answerQuestion: _, ...rest } = current;
+                            return rest;
+                          });
                         };
                         const interactionId = target.interaction?.id;
                         if (interactionId) {
