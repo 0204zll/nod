@@ -2768,7 +2768,7 @@ export function decisionAuthorization(
     ts.forEachChild(node, visit);
   }
   visit(file);
-  const basis = calls.has('trustBasis');
+  const basis = calls.has('trustBasis') || calls.has('evaluateTrustBasis');
   const terms = calls.has('preservesTerms');
   if (
     terms !== termsReview ||

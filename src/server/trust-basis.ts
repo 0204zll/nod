@@ -80,9 +80,7 @@ export function trustDecision(words: TrustWords) {
       if (value === 'read') return { run: true, because: 'read', ...details };
       if (value === 'rule' && words.userRules) return { run: false, rule: true, ...details };
       const quote = typeof value === 'string' ? sources.get(value) : undefined;
-      return quote
-        ? { run: true, because: quote, source: value, terms: [], ...details }
-        : undefined;
+      return quote ? { run: true, because: quote, source: value, ...details } : undefined;
     },
   };
 }
@@ -101,7 +99,6 @@ const ownSettings = new Set([
 ]);
 
 export type TrustBasisRejection =
-  | 'mismatched_term'
   | 'missing_source'
   | 'invalid_source'
   | 'out_of_range'
@@ -164,21 +161,8 @@ export function trustResponseSchema(sources: string[]): Record<string, unknown> 
   return {
     type: 'object',
     additionalProperties: false,
-    required: ['terms', 'run', 'source', 'rule'],
+    required: ['run', 'source', 'rule'],
     properties: {
-      terms: {
-        type: 'array',
-        items: {
-          type: 'object',
-          additionalProperties: false,
-          required: ['user', 'action', 'same'],
-          properties: {
-            user: { type: 'string' },
-            action: { type: 'string' },
-            same: { type: 'boolean' },
-          },
-        },
-      },
       run: { type: 'boolean' },
       source: sources.length
         ? { anyOf: [{ type: 'string', enum: sources }, { type: 'null' }] }
@@ -194,15 +178,12 @@ export function evaluateTrustBasis(
   options?: { replacesInstruction?: boolean },
 ): { basis: TrustBasis } | { basis: undefined; reason?: TrustBasisRejection } {
   if (!answer || typeof answer !== 'object') return { basis: undefined };
-  const { run, because, source, terms } = answer as {
+  const { run, because, source } = answer as {
     run?: unknown;
     because?: unknown;
     source?: unknown;
-    terms?: unknown;
   };
   if (run !== true) return { basis: undefined };
-  if ([terms].flat().some((term) => (term as { same?: unknown } | null)?.same === false))
-    return { basis: undefined, reason: 'mismatched_term' };
   const cited =
     typeof source === 'string'
       ? source
