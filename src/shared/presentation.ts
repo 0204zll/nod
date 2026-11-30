@@ -13,7 +13,15 @@ const url = text(2048)
   .refine((value) => Boolean(previewableUrl(value)?.startsWith('https://')), {
     message: 'Use a public HTTPS source without credentials or private links.',
   })
-  .transform((value) => previewableUrl(value)!);
+  .transform((value) => {
+    const kept = publicActionUrl(value);
+    return kept &&
+      !/=|token|secret|password|passcode|credential|signature|session|auth/i.test(
+        decodeURIComponent(new URL(kept).hash),
+      )
+      ? kept
+      : previewableUrl(value)!;
+  });
 const actionUrl = text(2048)
   .refine((value) => Boolean(appPagePath(value.trim()) || publicActionUrl(value.trim())), {
     message:
