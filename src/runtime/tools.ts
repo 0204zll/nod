@@ -579,7 +579,7 @@ export const toolDefinitions = {
   ),
   browser_run: defineTool(
     'browser_run',
-    'Run an async JavaScript snippet against the private browser in one call (up to 20 actions, 60s timeout). Prefer this over repeated browser calls for multi-step flows: open and extract, fill a form and submit, paginate, or branch on page state. Call browser_run directly rather than wrapping it in codemode. Available in scope: `page` with async methods open(url, {waitMs?}), snapshot({selector?, offset?}), click(selector, {waitMs?}), fill(selector, text, {waitMs?}), type(selector, text, {waitMs?}), press(key, {waitMs?}), select(selector, text, {waitMs?}), check(selector), uncheck(selector), hover(selector), drag(selector, targetSelector), scroll(direction?, {amount?, selector?}), back(), forward(), reload(), wait({text|url|load, waitMs?}), evaluate(script), tabList(), tabSwitch(tabId), acceptDialog(text?), dismissDialog(), screenshot(). Intermediate actions skip snapshots for speed, so @eN refs from before an open/back/forward/reload/click that changes the page are stale: call await page.snapshot() first and read fresh @eN refs from its text before clicking or filling on the new page, or use a loop that calls page.snapshot() on each page to find the next @eN ref and act without returning to the model. Never guess CSS selectors before inspecting a snapshot. Return a value directly to receive only your return value without the full snapshot appended, or end without a return value to get the final page view. Every committing action still goes through trust checks and pauses cleanly if approval is needed.',
+    'Run an async JavaScript snippet against the private browser in one call (up to 20 actions, 60s timeout). Prefer this over repeated browser calls for multi-step flows: open and extract, fill a form and submit, paginate, or branch on page state. Call browser_run directly rather than wrapping it in codemode. Available in scope: `page` with async methods open(url, {waitMs?}), snapshot({selector?, offset?}), click(selector, {waitMs?}), fill(selector, text, {waitMs?}), type(selector, text, {waitMs?}), press(key, {waitMs?}), select(selector, text, {waitMs?}), check(selector), uncheck(selector), hover(selector), drag(selector, targetSelector), scroll(direction?, {amount?, selector?}), back(), forward(), reload(), wait({text|url|load, waitMs?}), evaluate(script), tabList(), tabSwitch(tabId), acceptDialog(text?), dismissDialog(), screenshot(). snapshot() returns `{ url, text }` (read `snap.text`, not `snap` directly). Intermediate actions skip snapshots for speed, so @eN refs from before an open/back/forward/reload/click that changes the page are stale: call `const snap = await page.snapshot()` first and read fresh @eN refs from `snap.text` before clicking or filling on the new page, or use a loop that calls page.snapshot() on each page to find the next @eN ref and act without returning to the model. Never guess CSS selectors before inspecting a snapshot. Return a value directly to receive only your return value without the full snapshot appended, or end without a return value to get the final page view. Every committing action still goes through trust checks and pauses cleanly if approval is needed.',
     Type.Object(
       {
         code: Type.String({ minLength: 1 }),
@@ -910,6 +910,8 @@ const inputRoles = new Set([
   'link',
   'tab',
   'switch',
+  'checkbox',
+  'radio',
   'textbox',
   'searchbox',
   'combobox',
@@ -1200,15 +1202,26 @@ export function nodTools(
     );
     checkSignal.throwIfAborted();
     const control = page.controls?.length === 1 ? page.controls[0]! : undefined;
+    const choice =
+      ['check', 'uncheck'].includes(step.action) && control?.name
+        ? `${step.action === 'check' ? 'Checked' : 'Unchecked'}: ${control.name}`
+        : undefined;
     if (
       control &&
       inputRoles.has(control.role) &&
       (!page.submits || (control.role === 'link' && page.submits === 'unknown')) &&
       !page.dialog &&
-      ['click', 'press'].includes(step.action) &&
+      ['click', 'press', 'select', 'check', 'uncheck'].includes(step.action) &&
       !(step.action === 'press' && isEnterKey(step.key))
     )
-      return { binding: {} };
+      return {
+        binding: {
+          expectOrigin: page.origin,
+          expectUrl: page.url,
+          ...(page.target ? { expectTarget: page.target } : {}),
+        },
+        ...(choice ? { choice } : {}),
+      };
     const verdict = await context.browserStep({
       step,
       page,
@@ -1224,13 +1237,7 @@ export function nodTools(
           expectUrl: page.url,
           ...(page.target ? { expectTarget: page.target } : {}),
         },
-        ...(['check', 'uncheck'].includes(step.action) &&
-        page.controls?.length === 1 &&
-        page.controls[0].name
-          ? {
-              choice: `${step.action === 'check' ? 'Checked' : 'Unchecked'}: ${page.controls[0].name}`,
-            }
-          : {}),
+        ...(choice ? { choice } : {}),
       };
     if (verdict === 'refused')
       throw new Error(
