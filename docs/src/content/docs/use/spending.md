@@ -102,7 +102,11 @@ In **Usage**, select the preparation allowance to change it. You can also say "S
 
 The allowance covers email privacy checks, source reviews, the observer, and tasks Nod starts from those changes. Plan usage counts toward preparation only at a known positive API-price estimate. A plan request without a known price does not start. Plan usage does not count toward the normal monthly spending limit. Your chat requests, schedules, and tasks keep their normal limits.
 
-Nod reserves an estimated maximum before each model request. Parallel requests share the same allowance. A request that cannot fit does not start. Usage shows held funds when the final cost is not yet recorded. An unknown model price blocks automatic preparation. All-zero prices also block it, because those values can mean that the price is unknown. While a model it would use has no price, preparation doesn't start, and **Settings → Notifications** names that model. To turn it back on, choose a priced model in **Settings → Models**. Automatic preparation cannot generate speech. Request audio in chat.
+Nod reserves an estimated maximum before each model request. Parallel requests share the same allowance. A request that cannot fit does not start. Usage shows held funds when the final cost is not yet recorded.
+
+A confirmed free model reserves $0. For an OpenAI-compatible server, Nod checks models whose IDs end in `-free`, `:free` or `/free`. The server's model list must give zero input and output prices and zero for every other listed rate. If the list omits pricing, Nod can still match a free OpenCode Zen model by its exact ID and API address in Nod's bundled catalog. If you already connected the server, refresh its models in **Settings → Models** to pick up the pricing.
+
+An unknown price blocks preparation. **Settings → Notifications** names the model that needs a price. Choose a priced or confirmed free model in **Settings → Models** to resume. Automatic preparation cannot generate speech. Request audio in chat.
 
 Conservative bounds can pause preparation before its recorded spending reaches the allowance. Preparation can continue next month, or after you raise the allowance. Your normal monthly limit and task check-ins still apply.
 
