@@ -1116,9 +1116,14 @@ export async function submitUserMessage(
   return result;
 }
 
-async function withdraw(client: PoolClient, turnIds: string[], wholeRequest: boolean) {
+async function withdraw(
+  client: PoolClient,
+  turnIds: string[],
+  wholeRequest: boolean,
+  requireOwnerWords = true,
+) {
   if (!turnIds.length) return;
-  if (!wholeRequest) {
+  if (!requireOwnerWords && !wholeRequest) {
     await client.query('UPDATE turns SET withdrawn=true WHERE owner_id=$2 AND id=ANY($1::uuid[])', [
       turnIds,
       ownerId,
@@ -1130,11 +1135,11 @@ async function withdraw(client: PoolClient, turnIds: string[], wholeRequest: boo
        SELECT id,parent_turn_id,session_id,id FROM turns WHERE owner_id=$2 AND id=ANY($1::uuid[])
        UNION
        SELECT p.id,p.parent_turn_id,p.session_id,l.start FROM line l
-       JOIN turns p ON p.id=l.parent AND p.owner_id=$2 AND p.session_id=l.session_id)
+       JOIN turns p ON $3 AND p.id=l.parent AND p.owner_id=$2 AND p.session_id=l.session_id)
      UPDATE turns t SET withdrawn=true FROM line l
      WHERE t.id=l.id AND EXISTS(SELECT 1 FROM line said JOIN turns c ON c.id=said.id WHERE said.start=l.start
        AND (c.message_id IS NOT NULL OR EXISTS(SELECT 1 FROM messages m WHERE m.owner_id=c.owner_id AND m.turn_id=c.id AND m.role='user')))`,
-    [turnIds, ownerId],
+    [turnIds, ownerId, wholeRequest],
   );
 }
 
@@ -1173,6 +1178,7 @@ export async function cancelTurns(
     await withdraw(
       client,
       candidates.rows.flatMap(({ id, live }) => (live && stopped.has(id) ? [id] : [])),
+      scope.withdrawWholeRequest !== false,
       scope.withdrawWholeRequest !== false,
     );
   }

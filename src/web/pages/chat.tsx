@@ -2564,6 +2564,9 @@ export function Chat({
                         const target = cardQuestions.get(message.id) ?? message;
                         const replying = (id?: string) => id === message.id || id === target.id;
                         const clearReply = () => {
+                          setUnavailableQuestions(
+                            (current) => new Set([...current, message.id, target.id]),
+                          );
                           setReplyTo((current) => {
                             if (!replying(current?.id)) return current;
                             if (!composer.current?.hasDraft()) return null;
