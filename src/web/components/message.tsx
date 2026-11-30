@@ -27,6 +27,7 @@ import {
   presentationPick,
   presentationSchema,
   presentationText,
+  scheduleRunText,
 } from '../../shared/presentation';
 import { Button, Checkbox, Loading, Notice } from './ui';
 import { ActionMenuItem, ActionMenuSurface, actionMenuTabTarget } from './action-menu';
@@ -950,7 +951,12 @@ export function MessageBubble({
         {modelFailure && <ModelFailureCard failure={modelFailure} />}
         <div
           className="message-row"
-          hidden={run?.outcome === 'failed' || Boolean(modelFailure) || !hasBubbleContent}
+          hidden={
+            run?.outcome === 'failed' ||
+            (run && message.text === scheduleRunText(run)) ||
+            Boolean(modelFailure) ||
+            !hasBubbleContent
+          }
         >
           <div className={`message-bubble${!streaming && shownReaction ? ' has-reaction' : ''}`}>
             <div
