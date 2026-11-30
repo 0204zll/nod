@@ -372,14 +372,18 @@ function TaskCards({
     >
       <div className="task-suggestions">
         <p className="task-bubble">{suggestions.intro}</p>
-        <div className="task-cards">{suggestions.tasks.map(card)}</div>
-        <Rise show={shown} index={suggestions.tasks.length} className="task-follow-up">
-          {suggestions.apps?.length ? (
-            <SenderOffer apps={suggestions.apps} />
-          ) : (
-            <p className="task-bubble">{moreIdeasLead}</p>
-          )}
-        </Rise>
+        <div className={`task-cards${suggestions.offer ? ' task-cards-offer' : ''}`}>
+          {suggestions.tasks.map(card)}
+        </div>
+        {!suggestions.offer && (
+          <Rise show={shown} index={suggestions.tasks.length} className="task-follow-up">
+            {suggestions.apps?.length ? (
+              <SenderOffer apps={suggestions.apps} />
+            ) : (
+              <p className="task-bubble">{moreIdeasLead}</p>
+            )}
+          </Rise>
+        )}
       </div>
     </article>
   );
@@ -2531,7 +2535,15 @@ export function Chat({
                           persistedIds,
                         )
                       }
-                      disabled={!state.configuration.llmReady || welcoming || spendingPaused}
+                      disabled={
+                        !state.configuration.llmReady ||
+                        welcoming ||
+                        spendingPaused ||
+                        (message.suggestions.offer === true &&
+                          allMessages
+                            .slice(allMessages.findIndex((item) => item.id === message.id) + 1)
+                            .some((item) => item.role === 'user' && !item.cardAnswer))
+                      }
                       onStart={(task, position) => {
                         captureAnalytics('task_card_started', {
                           ...(task.kind
