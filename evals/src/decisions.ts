@@ -2814,6 +2814,18 @@ function sourced(input: object): TrustWords {
   };
 }
 
+function replacesInstruction(words: TrustWords) {
+  const input = words as {
+    action?: { name?: string };
+    instructionChange?: { changes?: { prompt?: unknown } };
+  };
+  return Boolean(
+    input.instructionChange &&
+    (input.action?.name === 'NOD_schedule_create' ||
+      typeof input.instructionChange.changes?.prompt === 'string'),
+  );
+}
+
 type AuthorizationMode = 'raw' | 'basis' | 'basis-and-terms';
 
 export function decisionAuthorization(
@@ -2855,6 +2867,11 @@ export function decisionAuthorization(
   if (basis) {
     const exports: {
       trustBasis?: (answer: unknown, words: TrustWords, ids?: string[]) => TrustBasis | undefined;
+      evaluateTrustBasis?: (
+        answer: unknown,
+        words: TrustWords & { action?: { name: string; arguments?: Record<string, unknown> } },
+        options?: { replacesInstruction?: boolean },
+      ) => { basis?: TrustBasis };
     } = {};
     try {
       if (!validators.basis) throw new Error('Missing basis source.');
@@ -2862,12 +2879,23 @@ export function decisionAuthorization(
         compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
       }).outputText;
       runInNewContext(compiled, { exports }, { timeout: 1000 });
-      if (typeof exports.trustBasis !== 'function') throw new Error('Missing basis validator.');
+      const evaluate = exports.evaluateTrustBasis;
       const validate = exports.trustBasis;
-      basisValidator = (answer, words) => {
-        const value = validate(answer, sourced(words), shown(words));
-        return value ? { ...value } : undefined;
-      };
+      if (typeof evaluate === 'function') {
+        basisValidator = (answer, words) => {
+          const value = evaluate(answer, sourced(words), {
+            replacesInstruction: replacesInstruction(words),
+          }).basis;
+          return value ? { ...value } : undefined;
+        };
+      } else if (typeof validate === 'function') {
+        basisValidator = (answer, words) => {
+          const value = validate(answer, sourced(words), shown(words));
+          return value ? { ...value } : undefined;
+        };
+      } else {
+        throw new Error('Missing basis validator.');
+      }
     } catch (cause) {
       throw new Error('Unsupported Trust basis validator revision.', { cause });
     }

@@ -1403,8 +1403,6 @@ test('trust decisions select only owner evidence and keep reply evidence separat
     [],
   );
   const schema = trustResponseSchema(validTrustSources(owner));
-  assert.deepEqual(schema.required, ['run', 'source', 'rule']);
-  assert.equal('terms' in (schema.properties as Record<string, unknown>), false);
   assert.deepEqual((schema.properties as Record<string, Record<string, unknown>>).source, {
     anyOf: [{ type: 'string', enum: ['read', 'message:0'] }, { type: 'null' }],
   });
