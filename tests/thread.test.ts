@@ -58,6 +58,7 @@ import type { ProductAnalytics } from '../src/ports/analytics.ts';
 import { createAnalytics, snapshotAnalytics } from '../src/server/analytics.ts';
 import { accessCookie, accessKey } from '../src/server/access.ts';
 import { suggestedTaskStatus } from '../src/web/lib/chat-messages.ts';
+import { moreIdeasLine } from '../src/shared/sender-apps.ts';
 
 test(
   'one thread runs every turn in order on the same session and workspace',
@@ -440,7 +441,10 @@ test(
             return planAnswer(owner);
           },
         },
-        answers: async () => [`Working on: a synthetic newsletter for ${owner}`],
+        answers: async () => [
+          `Working on: a synthetic newsletter for ${owner}`,
+          `What they want off their plate first: Stay on top of email and Slack${owner === 'synthetic-other-owner' ? ', Take care of recurring tasks' : ''}.`,
+        ],
         discovery: {
           accounts: async () =>
             (suggestionApps.get(owner) ?? (currentApps as Connection[]))
@@ -472,6 +476,7 @@ test(
             ),
         },
         telegram: async () => false,
+        connectable: async () => [],
         mailCheck: async (emails) =>
           emails.map((email) => /verification code/i.test(`${email.subject}\n${email.text}`)),
       });
@@ -6641,7 +6646,10 @@ test(
             input: {
               now: '2026-10-24T12:00:00+00:00',
               timeZone: 'UTC',
-              answers: [`Working on: a synthetic newsletter for ${ownerId}`],
+              answers: [
+                `Working on: a synthetic newsletter for ${ownerId}`,
+                'What they want off their plate first: Stay on top of email and Slack.',
+              ],
               apps: [{ slug: 'gmail', name: 'Gmail' }],
               sources: ['gmail', 'web'],
             },
@@ -6659,17 +6667,14 @@ test(
             [
               ['Reply about the venue shortlist', 'gmail', 'now'],
               ['Watch for venue replies every morning', 'gmail', 'ongoing'],
-              ['Track synthetic newsletter sponsors every week', 'web', 'ongoing'],
-              ['Brief me on my day every morning', 'web', 'ongoing'],
-              ['Send me a recap every Friday', 'web', 'ongoing'],
-              ['Scan news in my field every Monday', 'web', 'ongoing'],
+              ['Summarize what needs my reply every evening', 'gmail', 'ongoing'],
             ],
           );
           assert.deepEqual(
             tasks.map((task: { origin?: string }) => task.origin),
-            ['learned', 'learned', 'learned', 'common', 'common', 'common'],
+            ['learned', 'learned', 'common'],
           );
-          assert.equal(new Set(tasks.map((task: { id: string }) => task.id)).size, 6);
+          assert.equal(new Set(tasks.map((task: { id: string }) => task.id)).size, 3);
           assert.equal(
             (
               await db.pool.query("SELECT 1 FROM messages WHERE owner_id=$1 AND role='user'", [
@@ -6759,6 +6764,10 @@ test(
               signal: closing.signal,
               answers: async () => [],
               telegram: async () => false,
+              connectable: async () => {
+                if (mode === 'unavailable') throw new Error('Synthetic catalog failure.');
+                return ['slack', 'linear', 'fixture-mcp'];
+              },
               mailCheck: async (emails) => {
                 if (mode === 'revoked_privacy') active.clear();
                 return emails.map(({ subject }) => subject === 'Verification code');
@@ -6879,6 +6888,10 @@ test(
                       from: 'no-reply@notion.so',
                       subject: 'Verification code',
                       body: 'Code 482913',
+                    },
+                    {
+                      from: 'Slack <notification@slack.com>',
+                      subject: 'Synthetic mention',
                     },
                     {
                       from: 'notifications@linear.app',
@@ -7027,16 +7040,14 @@ test(
               assert.ok(plannerBriefs.every((brief) => brief.source !== 'gmail'));
               assert.match(JSON.stringify(posted), /Juniper/);
               assert.doesNotMatch(JSON.stringify(posted), /binding-|connectionId|observations/);
-              assert.deepEqual(posted[0]!.suggestions.apps, ['linear', 'googlecalendar']);
-              assert.match(
-                posted[0]!.text,
-                /\nIf you want more ideas, just ask me\. You also get email from Linear and Google Calendar, so connecting them would help me find more\.$/,
+              const offered = mode === 'unavailable' ? undefined : ['linear'];
+              assert.deepEqual(posted[0]!.suggestions.apps, offered);
+              assert.equal(posted[0]!.text.split('\n').at(-1), moreIdeasLine(offered ?? []));
+              assert.match(posted[0]!.suggestions.intro, /slack.*fixture-mcp|fixture-mcp.*slack/);
+              assert.doesNotMatch(
+                JSON.stringify(posted),
+                /notifications?@|calendar-notification|Synthetic (?:issue|mention)/,
               );
-              assert.match(
-                posted[0]!.suggestions.intro,
-                /^I looked at your recent (?:slack and fixture-mcp|fixture-mcp and slack) and picked the first three ideas/,
-              );
-              assert.doesNotMatch(JSON.stringify(posted), /notifications@|Synthetic issue/);
               const cached = await db.pool.query(
                 'SELECT suggestions FROM onboarding_suggestions WHERE owner_id=$1',
                 [owner],
@@ -7092,6 +7103,7 @@ test(
               )
             ).rows;
           const before = await ownerCards(ownerId);
+          suggestionApps.set('synthetic-other-owner', []);
           const failing = onboardingFor('synthetic-other-owner');
           await failing.initialize();
           planAnswer = (owner) => {
@@ -7101,6 +7113,7 @@ test(
           const fallback = await failing.prepare();
           assert.deepEqual((planInputs.at(-1)!.input as { answers: string[] }).answers, [
             'Working on: a synthetic newsletter for synthetic-other-owner',
+            'What they want off their plate first: Stay on top of email and Slack, Take care of recurring tasks.',
           ]);
           await failing.complete('Sam');
           await failing.delivered();
@@ -7109,7 +7122,11 @@ test(
             (await ownerCards('synthetic-other-owner'))[0].suggestions.tasks.map(
               (task: { origin?: string }) => task.origin,
             ),
-            ['fixed', 'fixed', 'fixed', 'common', 'common'],
+            ['fixed', 'fixed', 'common'],
+          );
+          assert.equal(
+            (await ownerCards('synthetic-other-owner'))[0].suggestions.tasks[2].title,
+            'Send me a recap every Friday',
           );
           assert.deepEqual(
             (await ownerCards('synthetic-other-owner')).map((row) => row.suggestions.intro),
