@@ -579,7 +579,7 @@ export const toolDefinitions = {
   ),
   browser_run: defineTool(
     'browser_run',
-    'Run an async JavaScript snippet against the private browser in one call (up to 20 actions, 30s timeout). Prefer this over repeated browser calls for multi-step flows: open and extract, fill a form and submit, paginate, or branch on page state. Available in scope: `page` with async methods open(url, {waitMs?}), snapshot({selector?, offset?}), click(selector, {waitMs?}), fill(selector, text, {waitMs?}), type(selector, text, {waitMs?}), press(key, {waitMs?}), select(selector, text, {waitMs?}), check(selector), uncheck(selector), hover(selector), drag(selector, targetSelector), scroll(direction?, {amount?, selector?}), back(), forward(), reload(), wait({text|url|load, waitMs?}), evaluate(script), tabList(), tabSwitch(tabId), acceptDialog(text?), dismissDialog(), screenshot(). Intermediate actions skip snapshots for speed, so @eN refs from before an open/back/forward/reload/click that changes the page are stale: call await page.snapshot() first and read fresh @eN refs from its text before clicking or filling on the new page, or use a loop that calls page.snapshot() on each page to find the next @eN ref and act without returning to the model. Never guess CSS selectors before inspecting a snapshot. Return a value directly or end without a return value to get the final page view. Every committing action still goes through trust checks and pauses cleanly if approval is needed.',
+    'Run an async JavaScript snippet against the private browser in one call (up to 20 actions, 60s timeout). Prefer this over repeated browser calls for multi-step flows: open and extract, fill a form and submit, paginate, or branch on page state. Call browser_run directly rather than wrapping it in codemode. Available in scope: `page` with async methods open(url, {waitMs?}), snapshot({selector?, offset?}), click(selector, {waitMs?}), fill(selector, text, {waitMs?}), type(selector, text, {waitMs?}), press(key, {waitMs?}), select(selector, text, {waitMs?}), check(selector), uncheck(selector), hover(selector), drag(selector, targetSelector), scroll(direction?, {amount?, selector?}), back(), forward(), reload(), wait({text|url|load, waitMs?}), evaluate(script), tabList(), tabSwitch(tabId), acceptDialog(text?), dismissDialog(), screenshot(). Intermediate actions skip snapshots for speed, so @eN refs from before an open/back/forward/reload/click that changes the page are stale: call await page.snapshot() first and read fresh @eN refs from its text before clicking or filling on the new page, or use a loop that calls page.snapshot() on each page to find the next @eN ref and act without returning to the model. Never guess CSS selectors before inspecting a snapshot. Return a value directly to receive only your return value without the full snapshot appended, or end without a return value to get the final page view. Every committing action still goes through trust checks and pauses cleanly if approval is needed.',
     Type.Object(
       {
         code: Type.String({ minLength: 1 }),
@@ -909,6 +909,7 @@ function pageKey(url: string) {
 const inputRoles = new Set([
   'link',
   'tab',
+  'switch',
   'textbox',
   'searchbox',
   'combobox',

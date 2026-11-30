@@ -2675,6 +2675,22 @@ test('browser_run executes multi-step scripts with isolation, Trust checks, diff
         }),
         /Code generation from strings disallowed/,
       );
+      const filteredSnapshot = text(
+        await call(tools, 'browser_run', {
+          code: `
+            const snap = await page.snapshot();
+            return snap.text.split('\\n').filter((line) => line.includes('Line A'));
+          `,
+        }),
+      );
+      assert.match(filteredSnapshot, /Line A/);
+      assert.doesNotMatch(filteredSnapshot, /Line C/);
+      await call(tools, 'browser_run', {
+        code: `
+          await page.click('#switch-toggle');
+          return 'toggled';
+        `,
+      });
       const cyclicLog = text(
         await call(tools, 'browser_run', {
           code: `
@@ -2736,10 +2752,13 @@ test('browser_run executes multi-step scripts with isolation, Trust checks, diff
     },
     {
       computer: fakeComputer({
-        currentPage: async () => ({
+        currentPage: async (_id, step) => ({
           origin: 'https://example.com',
           url,
-          controls: [{ role: 'button', name: 'Go' }],
+          controls:
+            step?.selector === '#switch-toggle'
+              ? [{ role: 'switch', name: 'Marketing' }]
+              : [{ role: 'button', name: 'Go' }],
         }),
         act: async (_id, step, signal) => {
           acted.push({

@@ -68,7 +68,7 @@ export function lightestEffort(efforts: ModelEffort[]) {
 }
 
 export function checkEffort(efforts: ModelEffort[]) {
-  return efforts.includes('medium') ? 'medium' : efforts[0];
+  return efforts.find((level) => ['low', 'medium'].includes(level)) ?? efforts[0];
 }
 
 export function lighterEffort(efforts: ModelEffort[], current: ModelEffort): ModelEffort {
