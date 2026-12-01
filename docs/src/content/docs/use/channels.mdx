@@ -153,7 +153,7 @@ Each connected channel shows when your last message from it reached Nod, or that
 
 If messages stop, open **Channels** and select **Reconnect** for Telegram or WhatsApp. Nod restarts message delivery with the saved settings. It keeps your paired Telegram account and saved WhatsApp device keys. A saved Telegram webhook is registered again. Telegram polling errors show the service's status and reason on this page.
 
-**Reconnect** also works for server-managed channels. Their settings still come from the server environment. For WhatsApp, the connection panel opens after reconnecting. If WhatsApp has signed out the device, select **Start again** and scan a new code.
+**Reconnect** also works for server-managed channels. Their settings still come from the server environment. For WhatsApp, the connection panel opens after reconnecting. If WhatsApp rejects the linked-device version (405), Nod stops retrying and keeps the saved device keys. Select **Reconnect** to check for the current WhatsApp Web version and try again. If WhatsApp has signed out the device, select **Start again** and scan a new code.
 
 Nod keeps one request open to Telegram, so messages arrive as soon as they're sent. Telegram can change its update numbers after seven days without messages. Nod stops using the saved update number after 24 hours without a received update. Telegram keeps pending updates for 24 hours.
 

@@ -1346,6 +1346,7 @@ test(
             return createWhatsAppLinkedTransport({
               allowedNumber: environment.WHATSAPP_ALLOWED_NUMBER || undefined,
               allowedLid: environment.WHATSAPP_ALLOWED_LID || undefined,
+              fetchVersion: async () => ({ version: [2, 3000, 1], isLatest: true }),
               store: createChannelSessionStore({ pool, ownerId, keyStore }),
               createSocket: () =>
                 ({

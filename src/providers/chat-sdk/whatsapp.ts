@@ -2,6 +2,7 @@ import makeWASocket, {
   BufferJSON,
   DisconnectReason,
   downloadMediaMessage,
+  fetchLatestWaWebVersion,
   generateMessageIDV2,
   initAuthCreds,
   jidNormalizedUser,
@@ -72,6 +73,7 @@ export function createWhatsAppLinkedTransport(options: {
   allowedNumber?: string;
   allowedLid?: string;
   store: ChannelSessionStore;
+  fetchVersion?: typeof fetchLatestWaWebVersion;
   createSocket?: (configuration: Parameters<typeof makeWASocket>[0]) => Socket;
   download?: typeof downloadMediaMessage;
   onDrop?: (drop: WhatsAppDrop) => void;
@@ -416,8 +418,9 @@ export function createWhatsAppLinkedTransport(options: {
     });
     inputListener?.();
   }
-  function connect() {
+  async function connect() {
     if (closed || halted) return;
+    socket = undefined;
     state = {
       ...state,
       state: 'connecting',
@@ -426,8 +429,13 @@ export function createWhatsAppLinkedTransport(options: {
       error: undefined,
     };
     channel.error = undefined;
+    const { version } = await (options.fetchVersion ?? fetchLatestWaWebVersion)({
+      signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)]),
+    });
+    if (closed || halted) return;
     const current = (options.createSocket ?? makeWASocket)({
       auth,
+      version,
       logger: silent,
       browser: ['nod', 'Chrome', '1.0'],
       syncFullHistory: false,
@@ -536,6 +544,11 @@ export function createWhatsAppLinkedTransport(options: {
               'Nod could not remove the signed-out WhatsApp device keys. Select Reconnect.',
             );
           });
+        } else if (code === 405) {
+          stop(
+            'failed',
+            'WhatsApp rejected the linked-device version (405). Select Reconnect to check for a newer version.',
+          );
         } else if (
           code === DisconnectReason.connectionReplaced ||
           code === DisconnectReason.badSession ||
@@ -560,11 +573,10 @@ export function createWhatsAppLinkedTransport(options: {
           clearTimeout(reconnect);
           reconnect = setTimeout(
             () => {
-              try {
-                connect();
-              } catch (cause) {
-                stop('failed', 'Nod could not reconnect to WhatsApp. Select Reconnect.', cause);
-              }
+              void connect().catch((cause) => {
+                if (!closed && !halted)
+                  stop('failed', 'Nod could not reconnect to WhatsApp. Select Reconnect.', cause);
+              });
             },
             Math.min(60_000, 1000 * 2 ** Math.min(attempt++, 6)),
           );
@@ -625,7 +637,7 @@ export function createWhatsAppLinkedTransport(options: {
         }, 5 * 60_000);
         expiry.unref();
       }
-      connect();
+      await connect();
     })().catch((cause) => {
       if (!closed && !halted)
         stop(

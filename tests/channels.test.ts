@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import Fastify from 'fastify';
 import pg from 'pg';
+import { DEFAULT_CONNECTION_CONFIG } from '@whiskeysockets/baileys';
 import { markdownToPlainText } from 'chat';
 import { channelReply, createChannels } from '../src/server/channels.ts';
 import { channelConnected } from '../src/server/phone-offer.ts';
@@ -815,6 +816,7 @@ test(
           let logouts = 0;
           let failSend = false;
           let failConnect = false;
+          let clientRevision = 1;
           let blockedSave: Promise<void> | undefined;
           let failClear = false;
           let failLogout = false;
@@ -885,6 +887,7 @@ test(
           const open = () =>
             createWhatsAppLinkedTransport({
               ...(mode === 'other-phone' ? { allowedNumber: owner } : {}),
+              fetchVersion: async () => ({ version: [2, 3000, clientRevision], isLatest: true }),
               store: {
                 async open() {
                   const session = await store.open();
@@ -1422,6 +1425,7 @@ test(
             });
             assert.equal(collected.length, beforeEcho);
             const beforeDisconnect = sockets.length;
+            clientRevision++;
             resumed.events.emit('connection.update', {
               connection: 'close',
               lastDisconnect: { error: { output: { statusCode: 428 } } },
@@ -1445,6 +1449,7 @@ test(
             while (sockets.length === beforeDisconnect && Date.now() < deadline)
               await new Promise((resolve) => setTimeout(resolve, 10));
             assert.ok(sockets.length > beforeDisconnect);
+            assert.deepEqual(sockets.at(-1)!.config.version, [2, 3000, clientRevision]);
             sockets.at(-1)!.events.emit('connection.update', { connection: 'open' });
             assert.equal(sent.length, attempts);
             assert.equal((await transport.pairing!()).state, 'connected');
@@ -1628,6 +1633,56 @@ test('Telegram voice, contact and location replies still send when the message t
   ]);
 });
 
+test('WhatsApp negotiates the linked-device version and stops retrying a rejected client', async (t) => {
+  type Factory = NonNullable<Parameters<typeof createWhatsAppLinkedTransport>[0]['createSocket']>;
+  const revision = 123456;
+  let available = true;
+  const lookup = t.mock.method(globalThis, 'fetch', async (url: string) => {
+    assert.equal(url, 'https://web.whatsapp.com/sw.js');
+    return available
+      ? Response.json({ client_revision: revision })
+      : new Response(null, { status: 503 });
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const expected of [[2, 3000, revision], DEFAULT_CONNECTION_CONFIG.version]) {
+    const events = new EventEmitter();
+    const clear = t.mock.fn(async () => {});
+    const createSocket = t.mock.fn(
+      (_config: Parameters<Factory>[0]) =>
+        ({ ev: events, end: () => {} }) as unknown as ReturnType<Factory>,
+    );
+    const transport = createWhatsAppLinkedTransport({
+      store: {
+        open: async () => ({
+          get: async () => undefined,
+          set: async () => {},
+          clear,
+          close: async () => {},
+        }),
+      },
+      createSocket,
+    });
+    try {
+      assert.equal((await transport.pairing!()).state, 'connecting');
+      assert.deepEqual(createSocket.mock.calls[0]?.arguments[0].version, expected);
+      events.emit('connection.update', {
+        connection: 'close',
+        lastDisconnect: { error: { output: { statusCode: 405 } } },
+      });
+      const status = await transport.pairing!();
+      assert.equal(status.state, 'failed');
+      assert.match(status.error ?? '', /version.*405/i);
+      t.mock.timers.tick(60_000);
+      assert.equal(createSocket.mock.callCount(), 1);
+      assert.equal(clear.mock.callCount(), 0);
+    } finally {
+      await transport.close();
+    }
+    available = false;
+  }
+  assert.equal(lookup.mock.callCount(), 2);
+});
+
 test('WhatsApp accepts the linked phone by a confirmed private ID when mapping lookups miss', async (t) => {
   type Factory = NonNullable<Parameters<typeof createWhatsAppLinkedTransport>[0]['createSocket']>;
   const events = new EventEmitter();
@@ -1644,6 +1699,7 @@ test('WhatsApp accepts the linked phone by a confirmed private ID when mapping l
   const dropped: WhatsAppDrop['reason'][] = [];
   const transport = createWhatsAppLinkedTransport({
     allowedNumber,
+    fetchVersion: async () => ({ version: [2, 3000, 1], isLatest: true }),
     store: {
       open: async () => ({
         get: async () => undefined,
