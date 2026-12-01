@@ -343,6 +343,7 @@ export function createAgentRuntime(dependencies: {
     let modelFailure: ModelFailure | undefined;
     let modelIncomplete: 'output' | 'context' | undefined;
     let scheduledReadFailure: string | undefined;
+    let fallbackSucceeded = false;
     let scheduleCompleted = false;
     const progress = toolProgress();
     let completed = false;
@@ -741,12 +742,16 @@ export function createAgentRuntime(dependencies: {
             name === 'send_message'
               ? (params as { intent?: unknown; scheduleCompleted?: unknown } | null)
               : null;
-          if (reply?.scheduleCompleted && (!scheduledReadFailure || reply.intent !== 'final'))
+          if (
+            reply?.scheduleCompleted &&
+            (!scheduledReadFailure || !fallbackSucceeded || reply.intent !== 'final')
+          )
             throw new Error(
-              'scheduleCompleted is only for a final result that fulfills a schedule after a connection service refusal.',
+              'scheduleCompleted is only for a final result after another tool in this run fulfilled the schedule despite a connection service refusal.',
             );
           const output = await untilAborted(nestedCalls.run(nested, execute), signal);
           signal.throwIfAborted();
+          if (scheduledReadFailure && name !== 'send_message') fallbackSucceeded = true;
           if (name === 'computer') learnComputerApps(params, output);
           if (
             reply?.intent === 'final' &&
@@ -853,7 +858,7 @@ export function createAgentRuntime(dependencies: {
           if (!signal.aborted && error instanceof ScheduledAppReadError) {
             scheduledReadFailure ??= failure;
             throw new Error(
-              `${failure}\nContinue with any available fallback. If you fulfill the schedule another way, use send_message with intent "final" and scheduleCompleted true. Use empty text if no reply is needed. If this refusal still prevents completion, report the blocker. The run will be marked failed.`,
+              `${failure}\nContinue with any available fallback. If you fulfill the schedule another way, use send_message with intent "final" and scheduleCompleted true. Use empty text if no reply is needed. If this refusal still prevents completion, end without a final reply: Nod marks the run failed, tells the owner why, and does not retry it.`,
             );
           }
           if (

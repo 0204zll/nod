@@ -159,12 +159,7 @@ for (const id of ids) await tools.nod({ action: 'schedule_pause', args: { id } }
           },
         };
     }
-    return {
-      call: {
-        name: 'send_message',
-        arguments: { text: 'The connection service blocked the Gmail check.', intent: 'final' },
-      },
-    };
+    return { text: '' };
   }
   if (background)
     return calls.some((call) => call.includes('send_message'))

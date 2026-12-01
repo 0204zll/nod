@@ -364,11 +364,7 @@ export interface ThreadDependencies {
     turn: TurnRef,
     action: string,
     args: Record<string, unknown>,
-    options: {
-      signal: AbortSignal;
-      admit?: (asks: boolean, read?: boolean) => Promise<void>;
-      scheduled?: boolean;
-    },
+    options: { signal: AbortSignal; admit?: (asks: boolean, read?: boolean) => Promise<void> },
   ) => Promise<unknown>;
   connections?: (
     action: 'list' | 'discover' | 'connect' | 'propose',
@@ -1706,7 +1702,7 @@ async function failTurn(
     type,
   }: {
     next?: string;
-    failure?: 'model' | 'offline' | 'unknown';
+    failure?: 'model' | 'offline' | 'connection_service' | 'unknown';
     contextExhausted?: boolean;
     cause?: Pick<ScheduleRunPresentation, 'reason' | 'code' | 'link'>;
     expected?: boolean;
@@ -2271,7 +2267,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
     'failed';
   let waitingReason: 'question' | 'approval' | 'credentials' | undefined;
   let limited = false;
-  let failure: 'model' | 'offline' | 'unknown' = 'unknown';
+  let failure: 'model' | 'offline' | 'connection_service' | 'unknown' = 'unknown';
   let modelFailure: ModelFailure = { kind: 'unknown' };
   let modelOutput = false;
   if (work)
@@ -2874,7 +2870,6 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         const result = await dependencies.integration(ref, action, args, {
           signal: operation,
           admit,
-          scheduled: turn.source === 'schedule',
         });
         operation.throwIfAborted();
         if (result && typeof result === 'object' && appConfirmation in result) return result;
@@ -3121,10 +3116,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       }
     }
     await current(async (client) => {
-      if (result.status === 'failed') {
-        await finishTurn(client, turnId, 'failed', { error: result.error });
-        return;
-      }
+      if (result.status === 'failed') return;
       if (result.status === 'succeeded') {
         await cardInteractions.fulfillSession(client, turn.session_id);
         if (!(await finishTurn(client, turnId, 'succeeded'))) return;
@@ -3199,6 +3191,17 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         dependencies.present,
         'This turn reached its 30-minute runtime limit and was stopped.',
         { expected: true, failure: 'unknown' },
+      );
+      return;
+    }
+    if (result.status === 'failed' && !signal.aborted) {
+      outcome = 'failed';
+      failure = 'connection_service';
+      await failTurn(
+        turnId,
+        dependencies.present,
+        result.error ?? 'The connection service refused a scheduled app read.',
+        { expected: true, failure },
       );
       return;
     }

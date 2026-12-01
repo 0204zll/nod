@@ -3137,7 +3137,9 @@ async function initializeApplication(
             keptOut: await localFiles.keepOut(turn, String(args.path ?? ''), client),
           }));
         }
-        const readWork = (await turnOrigin(turn.turnId))?.source === 'user' ? 'read' : 'background';
+        const origin = await turnOrigin(turn.turnId);
+        const readWork = origin?.source === 'user' ? 'read' : 'background';
+        const scheduled = origin?.source === 'schedule';
         const executeApp = async (
           input: Record<string, unknown>,
           binding: string | undefined,
@@ -3154,7 +3156,7 @@ async function initializeApplication(
               work,
             );
           } catch (error) {
-            if (options.scheduled && work === 'background') {
+            if (scheduled && work === 'background') {
               const refusal = z
                 .object({
                   notRun: z.literal(true),

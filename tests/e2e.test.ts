@@ -47,7 +47,13 @@ test(
             run!.error ?? '',
             /service_unavailable.*HTTP 503|HTTP 503.*service_unavailable/,
           );
-          assert.equal(run!.messageText, 'The connection service blocked the Gmail check.');
+          assert.match(run!.messageText ?? '', /Synthetic Gmail.*service_unavailable/);
+          const notices = await nod.query<{ count: number }>(
+            `SELECT count(*)::int AS count FROM messages m JOIN turns u ON u.thread_id=m.thread_id
+             WHERE u.id=$1 AND m.role='assistant' AND m.created_at>=u.created_at`,
+            [run!.turnId],
+          );
+          assert.deepEqual(notices, [{ count: 1 }]);
         }
         const [execution] = await nod.query<{
           retry_count: number;
@@ -69,6 +75,7 @@ test(
         });
       });
     }
+    assert.deepEqual(await nod.violations({ failed: 1 }), []);
   },
 );
 
