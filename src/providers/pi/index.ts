@@ -56,6 +56,7 @@ import {
   startRequest,
 } from './checkpoint.ts';
 import { threadIdentity } from '../../ports/thread-identity.ts';
+import { logRepeatedFailure } from '../../ports/failure-log.ts';
 import { localKey } from '../../shared/local-key.ts';
 import { createPiUsageTracker, piUsageMetrics, usageId } from './usage.ts';
 import { agentModels } from '../../shared/model-defaults.ts';
@@ -205,10 +206,16 @@ function configureWebAccess(root: string) {
 
 type ModelUsage = { input?: number; output?: number; cost?: { total?: number } };
 
-function threadPromptCache(secret: Buffer, ownerId: string | undefined, threadId: string) {
-  const key = createHmac('sha256', secret)
-    .update(JSON.stringify([ownerId, threadId]))
-    .digest('base64url');
+function threadPromptCache(
+  secret: Buffer | undefined,
+  ownerId: string | undefined,
+  threadId: string,
+) {
+  const key =
+    secret &&
+    createHmac('sha256', secret)
+      .update(JSON.stringify([ownerId, threadId]))
+      .digest('base64url');
   return (pi: ExtensionAPI) => {
     pi.on('before_provider_request', ({ payload }) => {
       const request = payload as { prompt_cache_key?: unknown } | null;
@@ -535,10 +542,14 @@ export function createPiAgent(options: {
       const directory = resolve(options.sessionRoot, threadIdentity(sessionId));
       await warming.get(directory)?.();
       await mkdir(directory, { recursive: true, mode: 0o700 });
-      promptCacheSecret ??= Buffer.from(
-        await localKey(options.sessionRoot, '.prompt-cache-key'),
-        'base64url',
-      );
+      try {
+        promptCacheSecret ??= Buffer.from(
+          await localKey(options.sessionRoot, '.prompt-cache-key'),
+          'base64url',
+        );
+      } catch (error) {
+        logRepeatedFailure('prompt_cache_key_unavailable', options.sessionRoot, error);
+      }
       const traces = options.traces;
       const runtimeOptions: Parameters<typeof createPiModelRuntime>[1] = {
         automatic: input.automatic,

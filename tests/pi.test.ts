@@ -7400,19 +7400,22 @@ test('provider prompt cache keys survive a restart and stay scoped to the instal
       const before = bodies.length;
       await session.prompt('Synthetic request', []);
       assert.equal(bodies.length, before + 1);
-      const key = bodies[before]!.prompt_cache_key;
-      if (enabled) assert.match(key ?? '', /^[A-Za-z0-9_-]{43}$/);
-      return key;
+      return bodies[before]!.prompt_cache_key;
     } finally {
       await agent.dispose();
     }
   };
   const key = await request('first', 'owner-a', 'thread-a');
+  assert.match(key ?? '', /^[A-Za-z0-9_-]{43}$/);
   assert.equal(await request('first', 'owner-a', 'thread-a'), key);
   assert.notEqual(await request('second', 'owner-a', 'thread-a'), key);
   assert.notEqual(await request('first', 'owner-b', 'thread-a'), key);
   assert.notEqual(await request('first', 'owner-a', 'thread-b'), key);
   assert.equal(await request('first', 'owner-a', 'thread-a', false), undefined);
+  const keyFile = join(directory, 'first', '.prompt-cache-key');
+  await writeFile(keyFile, 'damaged');
+  assert.equal(await request('first', 'owner-a', 'thread-a'), undefined);
+  assert.equal(await readFile(keyFile, 'utf8'), 'damaged');
 });
 
 test('a long turn extends the previous request unchanged until Pi compacts, so provider prompt caches keep hitting', async (t) => {
