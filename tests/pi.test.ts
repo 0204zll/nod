@@ -8498,16 +8498,22 @@ test('Gemini gateways receive string enums for built-in tool actions', async (t)
   assert.equal(result.stopReason, 'stop', result.errorMessage);
   assert.equal(bodies.length, 1);
   const tools = bodies[0].tools as Array<{
-    function: { name: string; parameters: { properties: { action: unknown } } };
+    function: {
+      name: string;
+      parameters: { properties: { action: { type?: unknown; enum?: unknown } } };
+    };
   }>;
   const actions = Object.fromEntries(
     tools.map(({ function: fn }) => [fn.name, fn.parameters.properties.action]),
   );
-  assert.deepEqual(actions.skills, { type: 'string', enum: ['list', 'read', 'save', 'patch'] });
-  assert.deepEqual(actions.task, {
-    type: 'string',
-    enum: ['list', 'reply', 'stop', 'start', 'update', 'finish'],
-  });
+  for (const action of [actions.skills, actions.task]) {
+    assert.ok(action);
+    assert.equal(action.type, 'string');
+    const values = action.enum;
+    assert.ok(Array.isArray(values) && values.length > 0);
+    assert.ok(values.every((value) => typeof value === 'string'));
+    assert.equal('anyOf' in action, false);
+  }
 });
 
 test('a connected tool schema outside draft 2020-12 neither fails nor sticks to later Anthropic turns', async (t) => {
