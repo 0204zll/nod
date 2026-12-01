@@ -364,7 +364,11 @@ export interface ThreadDependencies {
     turn: TurnRef,
     action: string,
     args: Record<string, unknown>,
-    options: { signal: AbortSignal; admit?: (asks: boolean, read?: boolean) => Promise<void> },
+    options: {
+      signal: AbortSignal;
+      admit?: (asks: boolean, read?: boolean) => Promise<void>;
+      scheduled?: boolean;
+    },
   ) => Promise<unknown>;
   connections?: (
     action: 'list' | 'discover' | 'connect' | 'propose',
@@ -2870,6 +2874,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         const result = await dependencies.integration(ref, action, args, {
           signal: operation,
           admit,
+          scheduled: turn.source === 'schedule',
         });
         operation.throwIfAborted();
         if (result && typeof result === 'object' && appConfirmation in result) return result;
@@ -3040,7 +3045,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       },
       publishBrowserFile: attachFile,
     });
-    if (!['succeeded', 'waiting_credentials', 'waiting_user'].includes(result.status))
+    if (!['succeeded', 'failed', 'waiting_credentials', 'waiting_user'].includes(result.status))
       throw new Error('Invalid turn result.');
     if (taskContext && result.status === 'succeeded' && result.result)
       await post(result.result, shared.splice(0));
@@ -3116,6 +3121,10 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       }
     }
     await current(async (client) => {
+      if (result.status === 'failed') {
+        await finishTurn(client, turnId, 'failed', { error: result.error });
+        return;
+      }
       if (result.status === 'succeeded') {
         await cardInteractions.fulfillSession(client, turn.session_id);
         if (!(await finishTurn(client, turnId, 'succeeded'))) return;

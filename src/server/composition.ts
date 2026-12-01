@@ -51,7 +51,7 @@ import {
 import { fileBytes } from '../shared/files.ts';
 import { localeRegion, timeZoneRegion } from '../shared/date-locale.ts';
 import type { ObservationProvider, ObservationSource } from '../ports/proactivity.ts';
-import type { IntegrationProvider } from '../ports/integrations.ts';
+import { ScheduledAppReadError, type IntegrationProvider } from '../ports/integrations.ts';
 import { hasWorkspaceFiles, saveIntegrationFiles } from './integration-files.ts';
 import { privateEmailResult } from './integration-result.ts';
 import { createMailCheck } from './mail-check.ts';
@@ -3138,18 +3138,42 @@ async function initializeApplication(
           }));
         }
         const readWork = (await turnOrigin(turn.turnId))?.source === 'user' ? 'read' : 'background';
+        const executeApp = async (
+          input: Record<string, unknown>,
+          binding: string | undefined,
+          work: 'read' | 'background' | 'action',
+        ) => {
+          try {
+            return await integrations.execute(
+              ownerId,
+              action,
+              input,
+              turn,
+              options.signal,
+              binding,
+              work,
+            );
+          } catch (error) {
+            if (options.scheduled && work === 'background') {
+              const refusal = z
+                .object({
+                  notRun: z.literal(true),
+                  upstreamStatus: z.number().optional(),
+                  status: z.number().optional(),
+                })
+                .safeParse(error);
+              if (refusal.success) {
+                const status = refusal.data.upstreamStatus ?? refusal.data.status;
+                if (status === 429 || status === 503)
+                  throw new ScheduledAppReadError(safeIntegrationFailure(error));
+              }
+            }
+            throw error;
+          }
+        };
         if (action === 'SEARCH_TOOLS') {
           await options.admit?.(false, true);
-          const result = await integrations.execute(
-            ownerId,
-            action,
-            args,
-            turn,
-            options.signal,
-            undefined,
-            readWork,
-          );
-          return result;
+          return executeApp(args, undefined, readWork);
         }
         if (isLocalFilesAction(action) && localFiles.available && !(await localFiles.enabled())) {
           await localFiles.assertStartedByOwner(turn);
@@ -3352,12 +3376,8 @@ async function initializeApplication(
               );
           },
           run: async () => {
-            const result = await integrations.execute(
-              ownerId,
-              action,
+            const result = await executeApp(
               prepared,
-              turn,
-              options.signal,
               connected?.verifiedBinding ?? targetBinding,
               !verdict.confirm && verdict.basis.kind === 'read' ? readWork : 'action',
             );
