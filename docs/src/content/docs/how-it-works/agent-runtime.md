@@ -264,6 +264,8 @@ For ordinary Anthropic API turns, Nod moves the system text's cache marker to th
 
 With **Sign in with ChatGPT**, Nod sends a cache key and leaves the cache lifetime to OpenAI. Even when Pi requests long retention, the subscription request omits both the lifetime and explicit cache boundaries. To see how many input tokens OpenAI reported reusing for a request, check `cacheReadTokens` in its model usage record.
 
+Other model APIs use their existing cache settings.
+
 When a model's cache lifetime is known, as for Anthropic, the chat's Pi session stays open after a turn so Pi can keep a large conversation's cache warm for up to 30 minutes. Each refresh gets one Usage record, even if it fails or is cancelled. A cancelled refresh stays unknown if its usage has not arrived. Stop does not wait for a later reply.
 
 The owner context is a message of its own, never part of the system prompt, so a memory change leaves the system prompt and the conversation before it untouched:
