@@ -447,12 +447,15 @@ function StepLine({
         <WorkspaceCommandLine command={step.command} onOpen={() => onCommand(step.command!.id)} />
       ) : (
         <span className="usage-log-text" title={text}>
-          {step.modelUsage?.cache ? (
-            <StatementValue text={step.title} label="Model input cache">
-              {() => <small>{detail}</small>}
-            </StatementValue>
-          ) : (
-            <b>{step.title}</b>
+          <b className={step.modelUsage?.cache ? 'usage-log-cache-title' : undefined}>
+            {step.title}
+          </b>
+          {step.modelUsage?.cache && (
+            <span className="usage-log-cache-trigger">
+              <StatementValue text={step.title} label={`${step.title} input cache details`}>
+                {() => <small>{detail}</small>}
+              </StatementValue>
+            </span>
           )}
           {detail && <span> · {detail}</span>}
           {step.because && <small> · {becauseText(step.because)}</small>}

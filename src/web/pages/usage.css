@@ -207,6 +207,7 @@
   border-left: 1px solid var(--border);
 }
 .usage-log-rows {
+  container-type: inline-size;
   position: relative;
   width: 100%;
   margin: 0;
@@ -235,6 +236,19 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.usage-log-cache-trigger {
+  display: none;
+}
+
+@container (max-width: 560px) {
+  .usage-log-cache-title {
+    display: none;
+  }
+  .usage-log-cache-trigger {
+    display: inline;
+  }
 }
 .usage-log-text b {
   font-weight: 500;
