@@ -1265,7 +1265,7 @@ export function createProactivity(options: {
               (result.events.length > 0 && !result.records.length),
           )
         )
-          return valid;
+          return canContinue() ? valid : false;
         const review = await needsReview(
           {
             owner,

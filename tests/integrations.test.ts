@@ -159,7 +159,13 @@ test('a watched Gmail account exposes both its native threads and its bound live
   assert.equal(thread.records[0]?.data.text, 'Synthetic thread');
   const bound = { sourceId: live.id, revision: live.revision };
   await assert.rejects(sources.read(bound, signal), /Search this source/);
-  await sources.read({ ...bound, query: 'read reply' }, signal);
+  const discovery = await sources.read({ ...bound, query: 'read reply' }, signal);
+  const tools = discovery.records[0]?.data.tools;
+  assert.ok(Array.isArray(tools));
+  assert.deepEqual(
+    tools.map((tool) => tool.name),
+    ['READ_REPLY'],
+  );
   const reply = await sources.read({ ...bound, tool: 'READ_REPLY' }, signal);
   assert.equal(reply.records[0]?.data.result, 'Synthetic full reply');
   accounts = [{ ...account, binding: 'second-binding' }];
