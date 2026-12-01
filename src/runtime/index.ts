@@ -749,6 +749,10 @@ export function createAgentRuntime(dependencies: {
             throw new Error(
               'scheduleCompleted is only for a final result after another tool in this run fulfilled the schedule despite a connection service refusal.',
             );
+          if (scheduledReadFailure && reply?.intent === 'final' && !reply.scheduleCompleted)
+            throw new Error(
+              'A connection service refusal blocked this scheduled run. Send a final result only with scheduleCompleted true after another tool fulfilled the schedule. Otherwise end without a final reply: Nod reports the failure to the owner.',
+            );
           const output = await untilAborted(nestedCalls.run(nested, execute), signal);
           signal.throwIfAborted();
           if (scheduledReadFailure && name !== 'send_message') fallbackSucceeded = true;

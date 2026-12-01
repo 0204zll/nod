@@ -49,8 +49,7 @@ test(
           );
           assert.match(run!.messageText ?? '', /Synthetic Gmail.*service_unavailable/);
           const notices = await nod.query<{ count: number }>(
-            `SELECT count(*)::int AS count FROM messages m JOIN turns u ON u.thread_id=m.thread_id
-             WHERE u.id=$1 AND m.role='assistant' AND m.created_at>=u.created_at`,
+            `SELECT count(*)::int AS count FROM messages m WHERE m.turn_id=$1 AND m.role='assistant'`,
             [run!.turnId],
           );
           assert.deepEqual(notices, [{ count: 1 }]);
