@@ -89,6 +89,33 @@ export function compactMemory(brief: MemoryBrief) {
   return memoryForPrompt(brief, 1024) as MemoryBrief;
 }
 
+const sentMemory = new Map<string, Set<string>>();
+const sentMemoryLimit = 256;
+
+export function forgetSentMemory(sessionId: string) {
+  sentMemory.delete(sessionId);
+}
+
+export function unsentMemory(
+  sessionId: string,
+  brief: MemoryBrief,
+  reuse: boolean,
+): MemoryBrief & { alreadyInConversation?: number } {
+  const seen = (reuse && sentMemory.get(sessionId)) || new Set<string>();
+  sentMemory.delete(sessionId);
+  sentMemory.set(sessionId, seen);
+  if (sentMemory.size > sentMemoryLimit) sentMemory.delete(sentMemory.keys().next().value!);
+  const factKey = (note: { path: string; status?: unknown; text: string }) =>
+    `f|${note.path}|${String(note.status)}|${note.text}`;
+  const facts = brief.facts.filter((note) => !seen.has(factKey(note)));
+  const messages = brief.messages.filter((message) => !seen.has(`m|${message.id}`));
+  const omitted = brief.facts.length - facts.length + brief.messages.length - messages.length;
+  const result = memoryForPrompt({ ...brief, facts, messages }, 32_000) as MemoryBrief;
+  for (const note of result.facts) seen.add(factKey(note));
+  for (const message of result.messages) seen.add(`m|${message.id}`);
+  return omitted ? { ...result, alreadyInConversation: omitted } : result;
+}
+
 export function compactOwnerContext(context: RuntimeContext) {
   return `${userFormat(context, formatExample)}
 ${channelAvailability(context)}

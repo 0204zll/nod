@@ -42,6 +42,8 @@ import { threadIdentity } from '../ports/thread-identity.ts';
 import {
   compactHistory,
   compactMemory,
+  forgetSentMemory,
+  unsentMemory,
   compactOwnerContext,
   firstInstruction,
   languageInstruction,
@@ -1672,6 +1674,8 @@ export function createAgentRuntime(dependencies: {
       const resumed = session.resumed;
       const compact = session.compactContext === true;
       const { images, omitted, analysis } = await inline(context.attachments, context.prompt);
+      const reuseMemory = resumed && !compact && !context.proactivity && !context.scheduleCache;
+      if (compact) forgetSentMemory(context.sessionId);
       const requestContext = compact
         ? {
             ...context,
@@ -1680,7 +1684,12 @@ export function createAgentRuntime(dependencies: {
             tasks: [],
             memoryBrief: context.memoryBrief && compactMemory(context.memoryBrief),
           }
-        : context;
+        : context.memoryBrief
+          ? {
+              ...context,
+              memoryBrief: unsentMemory(context.sessionId, context.memoryBrief, reuseMemory),
+            }
+          : context;
       const observer = context.proactivity
         ? observerInstruction(
             requestContext,
