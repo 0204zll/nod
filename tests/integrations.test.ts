@@ -12716,6 +12716,13 @@ test('large Gmail searches hydrate visible schemas and exact names without loadi
   await assert.rejects(session.search(missing), /input schema/i);
   assert.deepEqual(requests, []);
 
+  advertised = {
+    [missing]: { ...incomplete(missing, false), toolkit: 'slack' },
+    [usable]: incomplete(usable),
+  };
+  await assert.rejects(session.search('Find Gmail messages'), /schemas could not be loaded/);
+  assert.deepEqual(requests, []);
+
   requests.length = 0;
   advertised = Object.fromEntries(slugs.map((slug) => [slug, incomplete(slug)]));
   advertised[slugs[24]!]!.schemaRef!.args.toolSlugs = ['GMAIL_UNADVERTISED'];
