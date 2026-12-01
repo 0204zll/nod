@@ -43,7 +43,13 @@ const ids = (text: string) => memory(text)?.messages.map((item) => item.id);
 async function harness(t: test.TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'nod-resend-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const state = { resumed: false, compact: false, prompts: [] as string[], brief: brief([]) };
+  const state = {
+    resumed: false,
+    compact: false,
+    compactDuring: false,
+    prompts: [] as string[],
+    brief: brief([]),
+  };
   const agent: Agent = {
     async open(options) {
       return {
@@ -53,6 +59,20 @@ async function harness(t: test.TestContext) {
         dispose() {},
         async prompt(text) {
           state.prompts.push(text);
+          if (state.compactDuring)
+            options.onEvent({
+              type: 'provider_usage',
+              usage: {
+                id: randomUUID(),
+                provider: 'fixture',
+                category: 'agent',
+                operation: 'compaction',
+                model: 'fixture',
+                turnId: options.turnId,
+                status: 'succeeded',
+                durationMs: 1,
+              },
+            });
           options.onEvent({ type: 'final', text: 'ok' });
         },
       };
@@ -68,13 +88,14 @@ async function harness(t: test.TestContext) {
   t.after(() => runtime.dispose());
   const sessionId = `s${randomUUID().replaceAll('-', '').slice(0, 12)}`;
   const turn = async (
-    next: { ids: string[]; resumed?: boolean; compact?: boolean },
+    next: { ids: string[]; resumed?: boolean; compact?: boolean; compactDuring?: boolean },
     extra: Partial<RuntimeContext> = {},
     session = sessionId,
   ) => {
     state.brief = brief(next.ids);
     state.resumed = next.resumed ?? true;
     state.compact = next.compact ?? false;
+    state.compactDuring = next.compactDuring ?? false;
     await runtime.runTurn({
       ...({} as RuntimeContext),
       threadId: `t-${session}`,
@@ -125,6 +146,16 @@ test('sessions do not share what they have seen', async (t) => {
   const { turn } = await harness(t);
   await turn({ ids: ['a'], resumed: false });
   assert.deepEqual(ids(await turn({ ids: ['a'] }, {}, 'other-session')), ['a']);
+});
+
+test('a compaction during a turn makes the next turn send everything again', async (t) => {
+  const { turn } = await harness(t);
+  await turn({ ids: ['a', 'b'], resumed: false });
+  assert.deepEqual(ids(await turn({ ids: ['a', 'b', 'c'], compactDuring: true })), ['c']);
+  const after = await turn({ ids: ['a', 'b', 'c'] });
+  assert.deepEqual(ids(after), ['a', 'b', 'c']);
+  assert.equal(memory(after)?.alreadyInConversation, undefined);
+  assert.deepEqual(ids(await turn({ ids: ['a', 'b', 'c', 'd'] })), ['d']);
 });
 
 test('scheduled turns always carry the full evidence', async (t) => {
