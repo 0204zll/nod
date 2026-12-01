@@ -152,9 +152,23 @@ test('proactive turns always carry the full evidence', async (t) => {
   assert.equal(memory(next)?.alreadyInConversation, undefined);
 });
 
-test('evidence a scheduled turn sent in full counts as seen by the next normal turn', async (t) => {
+test('a normal turn after a scheduled turn gets the full evidence', async (t) => {
   const { turn } = await harness(t);
   await turn({ ids: ['a'], resumed: false });
   await turn({ ids: ['a', 'b'] }, { scheduleCache: 'short' });
-  assert.deepEqual(ids(await turn({ ids: ['a', 'b', 'c'] })), ['c']);
+  assert.deepEqual(ids(await turn({ ids: ['a', 'b', 'c'] })), ['a', 'b', 'c']);
+});
+
+test('a normal turn after a proactive turn gets the full evidence', async (t) => {
+  const { turn } = await harness(t);
+  const proactivity = {
+    instructions: 'Fixture observer.',
+    issues: [],
+    sources: [],
+    read: async () => ({}),
+    update: async () => ({}),
+  };
+  await turn({ ids: ['a'], resumed: false });
+  await turn({ ids: ['a', 'b'] }, { background: true, proactivity });
+  assert.deepEqual(ids(await turn({ ids: ['a', 'b', 'c'] })), ['a', 'b', 'c']);
 });

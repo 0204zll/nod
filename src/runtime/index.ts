@@ -1674,7 +1674,8 @@ export function createAgentRuntime(dependencies: {
       const resumed = session.resumed;
       const compact = session.compactContext === true;
       const { images, omitted, analysis } = await inline(context.attachments, context.prompt);
-      const reuseMemory = resumed && !compact && !context.proactivity && !context.scheduleCache;
+      const memoryMode =
+        context.proactivity || context.scheduleCache ? 'skip' : resumed ? 'reuse' : 'record';
       if (compact) forgetSentMemory(context.sessionId);
       const requestContext = compact
         ? {
@@ -1687,7 +1688,7 @@ export function createAgentRuntime(dependencies: {
         : context.memoryBrief
           ? {
               ...context,
-              memoryBrief: unsentMemory(context.sessionId, context.memoryBrief, reuseMemory),
+              memoryBrief: unsentMemory(context.sessionId, context.memoryBrief, memoryMode),
             }
           : context;
       const observer = context.proactivity

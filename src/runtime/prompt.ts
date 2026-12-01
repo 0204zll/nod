@@ -99,9 +99,13 @@ export function forgetSentMemory(sessionId: string) {
 export function unsentMemory(
   sessionId: string,
   brief: MemoryBrief,
-  reuse: boolean,
+  mode: 'reuse' | 'record' | 'skip',
 ): MemoryBrief & { alreadyInConversation?: number } {
-  const seen = (reuse && sentMemory.get(sessionId)) || new Set<string>();
+  if (mode === 'skip') {
+    sentMemory.delete(sessionId);
+    return memoryForPrompt(brief, 32_000) as MemoryBrief;
+  }
+  const seen = (mode === 'reuse' && sentMemory.get(sessionId)) || new Set<string>();
   sentMemory.delete(sessionId);
   sentMemory.set(sessionId, seen);
   if (sentMemory.size > sentMemoryLimit) sentMemory.delete(sentMemory.keys().next().value!);
