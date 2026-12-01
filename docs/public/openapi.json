@@ -663,6 +663,7 @@
             "format": "uuid",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           },
+          "messageId": { "type": "string" },
           "channels": {
             "type": "array",
             "items": { "type": "string", "enum": ["telegram", "whatsapp"] }
@@ -876,7 +877,11 @@
             "type": "object",
             "properties": {
               "status": { "type": "string", "const": "verified" },
-              "sourceUrl": { "type": "string", "format": "uri" },
+              "sourceUrl": {
+                "type": "string",
+                "format": "uri",
+                "pattern": "^[Hh][Tt][Tt][Pp][Ss]?:"
+              },
               "summary": { "type": "string", "minLength": 1 },
               "value": { "type": "string", "minLength": 1 }
             },
@@ -897,7 +902,7 @@
         },
         "required": ["timeZone", "title", "prompt"],
         "additionalProperties": false,
-        "description": "A recurring schedule needs a five-field cron and no runAt. A one-time schedule needs a future runAt with an offset, and no cron or watched accounts. Use an IANA time zone."
+        "description": "A recurring schedule needs a five-field cron and no runAt. A one-time schedule needs kind \"once\", a future runAt with an offset, and no cron or watched accounts. Use an IANA time zone."
       },
       "CreateScheduleResult": {
         "type": "object",
@@ -1006,7 +1011,11 @@
             "type": "object",
             "properties": {
               "status": { "type": "string", "const": "verified" },
-              "sourceUrl": { "type": "string", "format": "uri" },
+              "sourceUrl": {
+                "type": "string",
+                "format": "uri",
+                "pattern": "^[Hh][Tt][Tt][Pp][Ss]?:"
+              },
               "summary": { "type": "string", "minLength": 1 },
               "value": { "type": "string", "minLength": 1 }
             },

@@ -164,7 +164,7 @@ curl --fail --silent --show-error \
   'http://localhost:4310/api/schedule-runs?limit=20'
 ```
 
-Pass the returned `nextCursor` as the next request's `cursor` until it is null. To recreate a schedule, send its title, prompt, time zone and timing to `POST /api/schedules`. A recurring schedule needs a five-field cron expression. A one-time schedule needs a future `runAt` with a UTC offset.
+Pass the returned `nextCursor` as the next request's `cursor` until it is null. To recreate a schedule, send its title, prompt, time zone and timing to `POST /api/schedules`. A recurring schedule needs a five-field cron expression. A one-time schedule needs `kind: "once"` and a future `runAt` with a UTC offset.
 
 ## Connect the desktop app
 

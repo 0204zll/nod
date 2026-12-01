@@ -28,6 +28,7 @@ export const taskStatus = z.enum([
 ]);
 export const phoneOffer = z.object({
   turnId: z.uuid().optional(),
+  messageId: z.string().optional(),
   channels: z.array(z.enum(['telegram', 'whatsapp'])),
 });
 const instant = z.iso.datetime({ offset: true });

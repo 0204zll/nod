@@ -17,7 +17,7 @@ export const timingSchema = z.object({
   timeZone: z.string().trim().min(1),
 });
 const observationFields = {
-  sourceUrl: z.url({ protocol: /^https?$/ }),
+  sourceUrl: z.url({ protocol: /^https?$/ }).meta({ pattern: '^[Hh][Tt][Tt][Pp][Ss]?:' }),
   summary: z.string().trim().min(1),
 };
 const verifiedObservationSchema = z
@@ -42,7 +42,7 @@ export const createSchema = timingSchema
   })
   .strict()
   .describe(
-    'A recurring schedule needs a five-field cron and no runAt. A one-time schedule needs a future runAt with an offset, and no cron or watched accounts. Use an IANA time zone.',
+    'A recurring schedule needs a five-field cron and no runAt. A one-time schedule needs kind "once", a future runAt with an offset, and no cron or watched accounts. Use an IANA time zone.',
   );
 export const updateSchema = createSchema
   .omit({ kind: true, watch: true, model: true })
