@@ -7,7 +7,17 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { syncBuiltinESMExports } from 'node:module';
 import path, { join, win32 } from 'node:path';
@@ -3539,15 +3549,18 @@ test('a delegated file result is verified in the child workspace independently o
         prompt: async () => {
           if (input.ephemeral) {
             children.push(input.workspace.path);
-            if (children.length === 2) {
+            if (children.length === 2 || children.length === 3) {
               await mkdir(input.workspace.path, { recursive: true });
-              await writeFile(join(input.workspace.path, filename), contents);
+              await writeFile(
+                join(input.workspace.path, filename),
+                children.length === 3 ? contents : '',
+              );
             }
             input.onEvent({ type: 'final', text: verdict });
             return;
           }
           const delegate = input.tools.find((tool) => tool.name === 'delegate')!;
-          for (const outputFile of [filename, filename, undefined]) {
+          for (const outputFile of [filename, filename, filename, undefined]) {
             const result = await delegate.execute({
               title: 'Review inputs',
               instruction: 'Review the sources.',
@@ -3571,21 +3584,24 @@ test('a delegated file result is verified in the child workspace independently o
     computer: fakeComputer(),
     workspace: fakeWorkspace({
       open: () => ({ path: root, instructions: '', exec: async () => ({ exitCode: 0 }) }),
-      readArtifact: async (_threadId, path) => readFile(path),
+      artifactSize: async (_threadId, path) => (await stat(path)).size,
+      readArtifact: async () => assert.fail('The file contents should not be read.'),
     }),
   });
   t.after(() => runtime.dispose());
   const result = await runtime.runTurn({ ...context(directory), turnId: randomUUID() });
   assert.equal(result.status, 'succeeded');
-  assert.equal(children.length, 3);
+  assert.equal(children.length, 4);
   assert.equal(replies[0]!.answer, verdict);
   assert.equal(replies[0]!.verifiedFile, null);
   assert.match(replies[0]!.fileError ?? '', /ENOENT/);
-  assert.deepEqual(replies[1], {
-    verifiedFile: { path: `${children[1]}/${filename}`, bytes: Buffer.byteLength(contents) },
+  assert.equal(replies[1]!.verifiedFile, null);
+  assert.match(replies[1]!.fileError ?? '', /empty/);
+  assert.deepEqual(replies[2], {
+    verifiedFile: { path: `${children[2]}/${filename}`, bytes: Buffer.byteLength(contents) },
     answer: verdict,
   });
-  assert.deepEqual(replies[2], { verifiedFile: null, answer: verdict });
+  assert.deepEqual(replies[3], { verifiedFile: null, answer: verdict });
 });
 
 test('a subagent returns partial findings when capped at its step limit', async (t) => {

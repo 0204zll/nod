@@ -1352,9 +1352,13 @@ export function createAgentRuntime(dependencies: {
             : 'The subagent finished without an answer.');
         if (!requestedPath) return { verifiedFile: null, answer: report };
         assertActive();
-        let bytes: Uint8Array;
+        let bytes: number;
         try {
-          bytes = await dependencies.workspace.readArtifact(threadId, requestedPath, fileBytes);
+          const { workspace } = dependencies;
+          bytes = workspace.artifactSize
+            ? await workspace.artifactSize(threadId, requestedPath, fileBytes)
+            : (await workspace.readArtifact(threadId, requestedPath, fileBytes)).byteLength;
+          if (bytes === 0) throw new Error('The workspace file is empty.');
         } catch (error) {
           assertActive();
           const reason = (dependencies.redactError ?? String)(
@@ -1367,7 +1371,7 @@ export function createAgentRuntime(dependencies: {
           };
         }
         assertActive();
-        return { verifiedFile: { path: requestedPath, bytes: bytes.byteLength }, answer: report };
+        return { verifiedFile: { path: requestedPath, bytes }, answer: report };
       };
       const tools = bind(
         {

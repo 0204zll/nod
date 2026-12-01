@@ -131,7 +131,7 @@ See [Task sessions](/how-it-works/task-sessions/) for the ledger, shared context
 - **Needs you.** A subagent returns questions and browser blockers to the parent. An app confirmation still pauses the whole turn.
 - **Tools.** A subagent cannot delegate, ask or send chat messages to the owner, connect apps, sign in or pay. A paused turn cannot start another subagent.
 - **Tabs.** A subagent's tabs close when it finishes.
-- **Files.** Each subagent starts in `.nod/runs/<run ID>` inside the shared workspace. When the parent asks for a file, it gives the helper a relative output path. After the helper finishes, Nod reads that file from the helper's directory and returns its full path and byte count alongside the helper's answer. If Nod cannot read it, the parent receives the answer and the reason verification failed. For text-only requests, Nod returns the answer without a verified file.
+- **Files.** Each subagent starts in `.nod/runs/<run ID>` inside the shared workspace. The parent specifies a relative output path, and the helper receives the corresponding full path inside its run directory. After the helper finishes, Nod checks for a readable, non-empty file at that path and returns its path and byte count alongside the helper's answer. If verification fails, the parent receives the answer and the reason. Text-only requests return the answer without a verified file.
 - **Outcomes.** Model failures and incomplete responses return as errors. They do not count as successful empty answers.
 
 ## One browser, a tab per session
