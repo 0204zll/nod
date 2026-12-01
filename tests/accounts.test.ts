@@ -5216,9 +5216,19 @@ describe('model connections', { skip: !process.env.TEST_DATABASE_URL }, () => {
   test('compatible preparation distinguishes catalog-confirmed free models from unknown prices', async (t) => {
     const f = await fixture(t);
     const { createPiModelBackend } = await import('../src/providers/pi/models.ts');
+    const rates = {
+      prompt: '0',
+      completion: '0.00',
+      request: 0,
+      input_cache_read: 0,
+      input_cache_write: 0,
+      internal_reasoning: 0,
+    };
     const entries = [
       { id: 'hy4-flash-free' },
-      { id: 'fixture-free', pricing: { prompt: '0', completion: '0.00', request: 0 } },
+      { id: 'fixture-partial-free', pricing: { prompt: '0', completion: '0' } },
+      { id: 'fixture-cache-free', pricing: { ...rates, input_cache_write: 1 } },
+      { id: 'fixture-free', pricing: rates },
       { id: 'fixture-unpriced', pricing: { prompt: '0', completion: '0' } },
       { id: 'fixture-fee-free', pricing: { prompt: '0', completion: '0', request: '0.01' } },
       { id: 'fixture-missing-free', pricing: { prompt: '0' } },
@@ -5237,6 +5247,8 @@ describe('model connections', { skip: !process.env.TEST_DATABASE_URL }, () => {
       [thirdParty, 'hy4-flash-free', false],
       [official, 'hy4-flash-free', true],
       [thirdParty, 'fixture-free', true],
+      [thirdParty, 'fixture-partial-free', false],
+      [thirdParty, 'fixture-cache-free', false],
       [thirdParty, 'fixture-unpriced', false],
       [thirdParty, 'fixture-fee-free', false],
       [thirdParty, 'fixture-missing-free', false],

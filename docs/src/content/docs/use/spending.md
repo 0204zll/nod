@@ -47,11 +47,11 @@ To spend less on work you don't watch, choose a lighter model for schedules or f
 
 How Nod counts usage depends on how you pay for the model.
 
-| You use                                                                                                            | Pricing                                      | Monthly limit | Task check-ins       |
-| ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- | ------------- | -------------------- |
-| A paid model through an API key or a cloud account, such as OpenAI, Anthropic, OpenRouter or Amazon Bedrock        | Estimated API cost                           | Counts        | Counts               |
-| A ChatGPT plan                                                                                                     | API-price estimate of what your plan covered | Doesn't count | Counts at API prices |
-| A model with no price, such as an [OpenAI-compatible server](/connect/local-models/), a free model or a token plan | **No price**                                 | Doesn't count | Doesn't count        |
+| You use                                                                                                                                                    | Pricing                                      | Monthly limit | Task check-ins       |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- | ------------- | -------------------- |
+| A paid model through an API key or a cloud account, such as OpenAI, Anthropic, OpenRouter or Amazon Bedrock                                                | Estimated API cost                           | Counts        | Counts               |
+| A ChatGPT plan                                                                                                                                             | API-price estimate of what your plan covered | Doesn't count | Counts at API prices |
+| A model with no price, such as an [OpenAI-compatible server](/connect/local-models/), a model advertised as free without verified pricing, or a token plan | **No price**                                 | Doesn't count | Doesn't count        |
 
 If Nod cannot save usage for a completed model request, voice reply, or transcription, it keeps the result and holds the unsaved usage in memory. Nod tries to save it before another model request, voice reply, or transcription. If that save fails, the new request stops. Saving usage again does not repeat completed work or an app action. If Nod restarts before it saves the usage, that usage can be lost from Usage and monthly-limit accounting.
 
@@ -104,7 +104,7 @@ The allowance covers email privacy checks, source reviews, the observer, and tas
 
 Nod reserves an estimated maximum before each model request. Parallel requests share the same allowance. A request that cannot fit does not start. Usage shows held funds when the final cost is not yet recorded.
 
-A confirmed free model reserves $0. For an OpenAI-compatible server, Nod checks models whose IDs end in `-free`, `:free` or `/free`. The server's model list must give zero input and output prices and zero for every other listed rate. If the list omits pricing, Nod can still match a free OpenCode Zen model by its exact ID and API address in Nod's bundled catalog. If you already connected the server, refresh its models in **Settings → Models** to pick up the pricing.
+A confirmed free model reserves $0. For an OpenAI-compatible server, Nod checks models whose IDs end in `-free`, `:free` or `/free`. Nod looks for `prompt`, `completion`, `request`, `input_cache_read`, `input_cache_write` and `internal_reasoning` in the model’s `pricing` object. Each of these rates and every additional listed rate must be zero. A missing rate leaves the price unconfirmed. If the list omits pricing, Nod can still match a free OpenCode Zen model by its exact ID and API address in Nod's bundled catalog. If you already connected the server, refresh its models in **Settings → Models** to pick up the pricing.
 
 An unknown price blocks preparation. **Settings → Notifications** names the model that needs a price. Choose a priced or confirmed free model in **Settings → Models** to resume. Automatic preparation cannot generate speech. Request audio in chat.
 

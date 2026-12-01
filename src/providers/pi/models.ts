@@ -82,7 +82,16 @@ function supportedModel(model: Model<Api>): Model<Api> {
 }
 
 const zeroRate = z.union([z.literal(0), z.string().regex(/^0(?:\.0+)?$/)]);
-const freePricing = z.object({ prompt: zeroRate, completion: zeroRate }).catchall(zeroRate);
+const freePricing = z
+  .object({
+    prompt: zeroRate,
+    completion: zeroRate,
+    request: zeroRate,
+    input_cache_read: zeroRate,
+    input_cache_write: zeroRate,
+    internal_reasoning: zeroRate,
+  })
+  .catchall(zeroRate);
 const freeModelId = /[-:/]free$/;
 
 function freeOpenCodeModel(model: Model<Api>) {
