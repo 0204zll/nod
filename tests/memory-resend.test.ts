@@ -76,36 +76,41 @@ test('a skip turn sends the full block and clears the record', () => {
   );
 });
 
-test('a fact whose expiry or structured data changed is sent again', () => {
-  const note = {
-    path: 'people/dentist',
-    area: 'people',
-    text: 'Dentist: Dr. Okafor.',
-    status: 'active',
-    updated: '2026-01-01T00:00:00Z',
-    edited: null,
-    expires: null,
-    learnedFrom: null,
-    sources: [],
-  };
-  const withFacts = (...facts: object[]) => ({ ...brief([]), facts }) as unknown as MemoryBrief;
-  unsentMemory('s7', withFacts(note), 'record');
-  const same = unsentMemory('s7', withFacts(note), 'reuse');
+const dentist = {
+  path: 'people/dentist',
+  area: 'people',
+  text: 'Dentist: Dr. Okafor.',
+  status: 'active',
+  updated: '2026-01-01T00:00:00Z',
+  edited: null,
+  expires: null,
+  learnedFrom: null,
+  sources: [{ id: 'src1', at: '2026-01-01T00:00:00Z', channel: null }],
+  fact: { subject: 'dentist', value: 'Dr. Okafor' },
+};
+const withFacts = (...facts: object[]) => ({ ...brief([]), facts }) as unknown as MemoryBrief;
+
+test('an identical fact on a later turn is not sent again', () => {
+  unsentMemory('s7', withFacts(dentist), 'record');
+  const same = unsentMemory('s7', withFacts({ ...dentist }), 'reuse');
   assert.equal(same.facts.length, 0);
   assert.equal(same.alreadyInConversation, 1);
-  const expiring = unsentMemory(
-    's7',
-    withFacts({ ...note, expires: '2026-02-01T00:00:00Z' }),
-    'reuse',
-  );
-  assert.equal(expiring.facts.length, 1);
-  const edited = unsentMemory(
-    's7',
-    withFacts({ ...note, edited: '2026-01-05T00:00:00Z', text: note.text }),
-    'reuse',
-  );
-  assert.equal(edited.facts.length, 1);
 });
+
+const changes: Record<string, object> = {
+  expires: { expires: '2026-02-01T00:00:00Z' },
+  edited: { edited: '2026-01-05T00:00:00Z' },
+  updated: { updated: '2026-01-06T00:00:00Z' },
+  structured: { fact: { subject: 'dentist', value: 'Dr. Lindqvist' } },
+  source: { sources: [{ id: 'src2', at: '2026-01-01T00:00:00Z', channel: null }] },
+};
+for (const [name, change] of Object.entries(changes))
+  test(`a fact whose ${name} changed is sent again`, () => {
+    const session = `s7-${name}`;
+    unsentMemory(session, withFacts(dentist), 'record');
+    const next = unsentMemory(session, withFacts({ ...dentist, ...change }), 'reuse');
+    assert.equal(next.facts.length, 1);
+  });
 
 test('facts rendered in shortened form are not sent again next turn', () => {
   const facts = Array.from({ length: 120 }, (_, index) => ({
