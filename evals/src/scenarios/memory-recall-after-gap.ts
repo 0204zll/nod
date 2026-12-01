@@ -14,7 +14,7 @@ function omitted(instruction: string) {
   }
 }
 
-const receipts = [317, 428, 539];
+const receipts = [4317, 6428, 7539];
 const names = ['Amber', 'Birch', 'Cedar'];
 
 function report(index: number) {
