@@ -569,7 +569,7 @@ export function ModelSettings({ onDirtyChange }: { onDirtyChange?(dirty: boolean
   const panelProvider = panel && 'provider' in panel ? panel.provider : null;
   return (
     <div className="model-settings">
-      {available && <ModelSentences />}
+      {(available || data.routes?.delegate) && <ModelSentences />}
       <div className="model-section-heading">
         <h3>{connections.length ? 'Connections' : 'Connect a model'}</h3>
         {!!connections.length && (
@@ -1115,7 +1115,7 @@ export function ModelPicker({
   );
   const current = useRef(available);
   current.current = available;
-  const canChoose = available.length > 0;
+  const canChoose = available.length > 0 || Boolean(target?.defaults.length);
   const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const choices = available
     .filter(
