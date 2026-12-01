@@ -189,6 +189,15 @@
     display: none;
   }
 }
+.usage-cache-totals {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-control);
+  overflow-wrap: anywhere;
+}
 .usage-log {
   display: grid;
   justify-items: start;
