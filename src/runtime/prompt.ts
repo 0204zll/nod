@@ -109,13 +109,16 @@ export function unsentMemory(
   sentMemory.delete(sessionId);
   sentMemory.set(sessionId, seen);
   if (sentMemory.size > sentMemoryLimit) sentMemory.delete(sentMemory.keys().next().value!);
-  const factKey = (note: { path: string; status?: unknown; text: string }) =>
-    `f|${note.path}|${String(note.status)}|${note.text}`;
+  const factKey = (note: object) =>
+    `f|${createHash('sha256').update(JSON.stringify(note)).digest('base64url')}`;
   const facts = brief.facts.filter((note) => !seen.has(factKey(note)));
   const messages = brief.messages.filter((message) => !seen.has(`m|${message.id}`));
   const omitted = brief.facts.length - facts.length + brief.messages.length - messages.length;
   const result = memoryForPrompt({ ...brief, facts, messages }, 32_000) as MemoryBrief;
-  for (const note of result.facts) seen.add(factKey(note));
+  for (const note of result.facts) {
+    const original = facts.find(({ path }) => path === note.path);
+    if (original) seen.add(factKey(original));
+  }
   for (const message of result.messages) seen.add(`m|${message.id}`);
   return omitted ? { ...result, alreadyInConversation: omitted } : result;
 }

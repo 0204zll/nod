@@ -76,6 +76,58 @@ test('a skip turn sends the full block and clears the record', () => {
   );
 });
 
+test('a fact whose expiry or structured data changed is sent again', () => {
+  const note = {
+    path: 'people/dentist',
+    area: 'people',
+    text: 'Dentist: Dr. Okafor.',
+    status: 'active',
+    updated: '2026-01-01T00:00:00Z',
+    edited: null,
+    expires: null,
+    learnedFrom: null,
+    sources: [],
+  };
+  const withFacts = (...facts: object[]) => ({ ...brief([]), facts }) as unknown as MemoryBrief;
+  unsentMemory('s7', withFacts(note), 'record');
+  const same = unsentMemory('s7', withFacts(note), 'reuse');
+  assert.equal(same.facts.length, 0);
+  assert.equal(same.alreadyInConversation, 1);
+  const expiring = unsentMemory(
+    's7',
+    withFacts({ ...note, expires: '2026-02-01T00:00:00Z' }),
+    'reuse',
+  );
+  assert.equal(expiring.facts.length, 1);
+  const edited = unsentMemory(
+    's7',
+    withFacts({ ...note, edited: '2026-01-05T00:00:00Z', text: note.text }),
+    'reuse',
+  );
+  assert.equal(edited.facts.length, 1);
+});
+
+test('facts rendered in shortened form are not sent again next turn', () => {
+  const facts = Array.from({ length: 120 }, (_, index) => ({
+    path: `notes/n${index}`,
+    area: 'notes',
+    text: 'x'.repeat(500),
+    status: 'active',
+    updated: '2026-01-01T00:00:00Z',
+    edited: null,
+    expires: null,
+    learnedFrom: null,
+    sources: [],
+  }));
+  const all = { ...brief([]), facts } as unknown as MemoryBrief;
+  const first = unsentMemory('s8', all, 'record');
+  assert.ok(first.facts.length > 0 && first.facts.length < facts.length);
+  const sent = new Set(first.facts.map(({ path }) => path));
+  const second = unsentMemory('s8', all, 'reuse');
+  assert.ok(second.facts.length > 0);
+  assert.ok(second.facts.every(({ path }) => !sent.has(path)));
+});
+
 test('the oldest session record is evicted past the cap', () => {
   unsentMemory('cap-first', brief(['a']), 'record');
   for (let index = 0; index < 256; index++) unsentMemory(`cap-${index}`, brief(['a']), 'record');
