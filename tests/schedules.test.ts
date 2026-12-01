@@ -58,6 +58,7 @@ test(
     const watched = new Map<string, string>();
     let watchPolls = 0;
     let modelPaused = false;
+    let awake = Number.POSITIVE_INFINITY;
     const clearedBrowsers: string[] = [];
     let phoneChannels = [{ provider: 'telegram', status: 'configured', ownerLinked: true }];
     let phoneStatusFails = false;
@@ -77,6 +78,7 @@ test(
       ownerId: 'local-development',
       scheduler: thread.boss,
       now: () => clock,
+      awakeMs: () => awake,
       watchable: async (ids) => ids.every((id) => watched.has(id)),
       watchState: async (ids) => {
         watchPolls++;
@@ -677,6 +679,37 @@ test(
         await request('DELETE', `/api/schedules/${schedule.id}`);
         clock = before;
       });
+
+      await t.test(
+        'a due schedule waits until the computer has stayed awake and keeps its due time',
+        async () => {
+          const before = clock;
+          const schedule = await create({
+            kind: 'once',
+            runAt: new Date(clock.getTime() + 60_000).toISOString(),
+          });
+          const job = await jobFor(schedule.id);
+          clock = new Date(schedule.runAt!);
+          awake = 30_000;
+          await deliver([job]).finally(() => {
+            awake = Number.POSITIVE_INFINITY;
+          });
+          assert.equal((await runs(schedule.id)).length, 0);
+          assert.equal((await saved(schedule.id)).enabled, true);
+          const held = await jobFor(schedule.id);
+          assert.notEqual(held.id, job.id);
+          assert.equal(held.data.scheduledFor, schedule.runAt);
+          assert.equal(new Date(held.startAfter).getTime(), clock.getTime() + 60_000);
+          clock = new Date(clock.getTime() + 60_000);
+          await deliver([held]);
+          const [run] = await runs(schedule.id);
+          assert.equal(run!.scheduledFor, schedule.runAt);
+          assert.equal((await saved(schedule.id)).enabled, false);
+          await db.pool.query("UPDATE turns SET status='succeeded' WHERE id=$1", [run!.turnId]);
+          await request('DELETE', `/api/schedules/${schedule.id}`);
+          clock = before;
+        },
+      );
 
       await t.test(
         'a due one-time schedule waits for a manual run and keeps its due time',
@@ -3613,3 +3646,21 @@ test(
     assert.deepEqual(await shown(), expected.slice(1));
   },
 );
+
+test('a pause in the engine resets how long it has been awake', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.parse('2035-10-26T12:00:00Z') });
+  const { awakeMs } = (await import(
+    `../src/server/awake.ts?${randomUUID()}`
+  )) as typeof import('../src/server/awake.ts');
+  const pass = (ticks: number) => {
+    for (let tick = 0; tick < ticks; tick++) t.mock.timers.tick(5_000);
+  };
+  pass(4);
+  assert.equal(awakeMs(), Number.POSITIVE_INFINITY);
+  t.mock.timers.setTime(Date.now() + 60_000);
+  assert.equal(awakeMs(), 0);
+  pass(1);
+  assert.equal(awakeMs(), 0);
+  pass(6);
+  assert.equal(awakeMs(), 30_000);
+});
