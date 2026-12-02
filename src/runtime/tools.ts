@@ -320,6 +320,17 @@ export const normalizePresentationInput = (value: unknown) => {
       record.action = action;
     }
   }
+  if (record.type === 'draft')
+    for (const key of ['to', 'cc']) {
+      const value = record[key];
+      const list = typeof value === 'string' ? [value] : value;
+      if (!Array.isArray(list)) continue;
+      const kept = list
+        .map((entry) => (typeof entry === 'string' ? entry.trim() : entry))
+        .filter((entry) => entry !== '');
+      if (kept.length) record[key] = kept;
+      else delete record[key];
+    }
   if (typeof record.note === 'string') record.note = clip(record.note.trim(), 220);
   if (typeof record.verdict === 'string') record.verdict = clip(record.verdict.trim(), 240);
   if (Array.isArray(record.items)) {
