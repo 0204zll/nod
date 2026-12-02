@@ -471,7 +471,17 @@ test('native visual replies need no filler and deduplicate only identical conten
 test('a card still invalid after one correction is dropped so its text reaches the owner', async () => {
   const delivered: Array<{ text: string; presentation?: Presentation }> = [];
   const failures: Array<string | undefined> = [];
-  const invalid = { type: 'items', title: 'Synthetic options', items: [] };
+  const invalid = {
+    type: 'items',
+    title: 'Synthetic options',
+    items: [
+      {
+        sub: 'Synthetic detail',
+        status: { label: 'Waiting', tone: 'waiting' },
+        image: { artifactId: randomUUID(), alt: 'Synthetic photo' },
+      },
+    ],
+  };
   const result = await fixture(
     async (tools, emit, options) => {
       const first = await call(tools, 'send_message', {
@@ -519,12 +529,58 @@ test('a card still invalid after one correction is dropped so its text reaches t
     },
   );
   assert.equal(result.result.status, 'succeeded');
-  assert.deepEqual(delivered, [{ text: 'The synthetic comparison is ready.' }]);
+  assert.deepEqual(delivered, [
+    {
+      text: 'The synthetic comparison is ready.\n\nSynthetic options\nSynthetic detail\nWaiting\nSynthetic photo',
+    },
+  ]);
   assert.deepEqual(failures, [
     'invalid_presentation',
     'invalid_presentation',
     'invalid_presentation',
     undefined,
+  ]);
+});
+
+test('a dropped draft card keeps its message in the text, after an error that named every problem', async () => {
+  const delivered: Array<{ text: string; presentation?: Presentation }> = [];
+  const draft = {
+    version: 1,
+    type: 'draft',
+    title: 'Reply to the synthetic client',
+    sources: [],
+    to: [{ email: 'client@synthetic.example' }],
+    subject: 'Re: Synthetic proposal',
+    body: 'The synthetic price covers three screens.',
+  };
+  const result = await fixture(
+    async (tools, _emit, options) => {
+      const first = await call(tools, 'send_message', {
+        text: 'Saved. Not sent.',
+        presentation: draft,
+        intent: 'final',
+      }).catch((error: unknown) => error);
+      assert.ok(first instanceof Error);
+      assert.match(first.message, /\/presentation\/status/);
+      assert.equal(first.message.match(/\/presentation\/to\/0:/g)?.length, 1);
+      assert.equal(options.shouldStop([{ name: 'send_message', error: first.message }]), false);
+      await call(tools, 'send_message', {
+        text: 'Saved. Not sent.',
+        presentation: { ...draft, status: 'draft' },
+        intent: 'final',
+      });
+    },
+    {
+      reply: async (text, _id, _replyTo, presentation) => {
+        delivered.push({ text, ...(presentation ? { presentation } : {}) });
+      },
+    },
+  );
+  assert.equal(result.result.status, 'succeeded');
+  assert.deepEqual(delivered, [
+    {
+      text: 'Saved. Not sent.\n\nReply to the synthetic client\nclient@synthetic.example\nRe: Synthetic proposal\nThe synthetic price covers three screens.',
+    },
   ]);
 });
 
