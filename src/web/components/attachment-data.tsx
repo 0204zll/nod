@@ -172,10 +172,26 @@ function parseCsv(text: string, delimiter: string) {
 
 function csvDelimiter(text: string, name: string, mimeType: string) {
   if (/\.tsv$/i.test(name) || mimeType.includes('tab-separated')) return '\t';
-  const line = text.slice(0, text.search(/\r?\n|$/));
-  return [',', ';', '\t']
-    .map((value) => ({ value, count: line.split(value).length }))
-    .sort((a, b) => b.count - a.count)[0].value;
+  const counts = { ',': 0, ';': 0, '\t': 0 };
+  let quoted = false;
+  let fieldStart = true;
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index];
+    if (quoted) {
+      if (char === '"') {
+        if (text[index + 1] === '"') index++;
+        else quoted = false;
+      }
+    } else if (char === '\r' || char === '\n') break;
+    else if (char === ',' || char === ';' || char === '\t') {
+      counts[char]++;
+      fieldStart = true;
+    } else {
+      quoted = fieldStart && char === '"';
+      fieldStart = false;
+    }
+  }
+  return Object.entries(counts).sort((a, b) => b[1] - a[1])[0][0];
 }
 
 function columnName(index: number) {
