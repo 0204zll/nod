@@ -141,16 +141,24 @@ function brief(instruction: string) {
 }
 
 function conversationTurns(run: Run) {
-  const seen = new Set<string>();
+  let seen = new Set<string>();
+  let resets = run.compactions ?? 0;
   return (run.prompts ?? [])
     .map((prompt) => brief(prompt.instruction))
     .filter((turn) => turn.mode === 'conversation')
     .map((turn) => {
-      const repeated = turn.items.filter((item) => seen.has(item)).length;
+      let repeated = turn.items.filter((item) => seen.has(item)).length;
+      const afterCompaction = repeated > 0 && resets > 0;
+      if (afterCompaction) {
+        resets--;
+        seen = new Set();
+        repeated = 0;
+      }
       for (const item of turn.items) seen.add(item);
       return {
         sent: turn.items.length,
         repeated,
+        afterCompaction,
         omitted: turn.omitted,
         memoryChars: turn.memoryChars,
         requestChars: turn.requestChars,
