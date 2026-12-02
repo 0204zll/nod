@@ -14025,6 +14025,55 @@ test('compatible servers offer the effort levels they publish for each model', a
   );
 });
 
+test('Bifrost models take prices from the Bifrost price sheet for their own provider', async () => {
+  const price = (provider: string, input: number) => ({
+    provider,
+    input_cost_per_token: input,
+    output_cost_per_token: input * 5,
+    cache_read_input_token_cost: input / 10,
+    supports_vision: true,
+  });
+  let sheet: unknown = {
+    'claude-fable-5': price('anthropic', 1e-5),
+    'openrouter/anthropic/claude-fable-5': price('openrouter', 2e-5),
+    'gpt-4o': price('openai', 3e-6),
+  };
+  const fetch = async (input: string | URL | Request) => {
+    const url = new URL(new Request(input).url);
+    if (url.href === 'https://getbifrost.ai/datasheet') return Response.json(sheet);
+    assert.equal(url.pathname, '/v1/models');
+    return Response.json({
+      data: [
+        'anthropic/claude-fable-5',
+        'openrouter/anthropic/claude-fable-5',
+        'azure/gpt-4o',
+        'ollama/llama3',
+      ].map((id) => ({ id, context_window: 200000 })),
+    });
+  };
+  const catalog = () =>
+    createPiModelBackend({ fetch: fetch as typeof globalThis.fetch }).catalog(
+      'bifrost',
+      'api_key',
+      { type: 'endpoint', url: 'http://127.0.0.1:1/v1', key: 'sk-bf-synthetic' },
+    );
+  const costs = async () =>
+    Object.fromEntries(
+      (await catalog()).map((entry) => [
+        entry.choice.id,
+        [(entry.spec as { cost: { input: number } }).cost.input, entry.choice.images],
+      ]),
+    );
+  assert.deepEqual(await costs(), {
+    'anthropic/claude-fable-5': [10, true],
+    'openrouter/anthropic/claude-fable-5': [20, true],
+    'azure/gpt-4o': [0, false],
+    'ollama/llama3': [0, false],
+  });
+  sheet = '<html>';
+  assert.deepEqual(Object.values(await costs()), Array(4).fill([0, false]));
+});
+
 test('new and saved Ollama models keep the effort value the server reads', async (t) => {
   const original = globalThis.fetch;
   t.after(() => (globalThis.fetch = original));
@@ -14138,6 +14187,59 @@ test('selected-model checks use the lightest advertised Ollama effort without re
     else await assert.rejects(result, /The reply stopped at the token limit/);
     assert.deepEqual(efforts, [canDisable ? 'none' : 'high']);
   }
+});
+
+test('review retries once at the lightest effort when reasoning hits the token limit', async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => (globalThis.fetch = original));
+  const efforts: Array<string | undefined> = [];
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const path = new URL(request.url).pathname;
+    if (path === '/v1/models') return Response.json({ data: [{ id: 'qwen3:8b' }] });
+    if (path === '/api/version') return Response.json({ version: '0.40.16' });
+    if (path === '/api/v1/models') return new Response(null, { status: 404 });
+    if (path === '/api/show')
+      return Response.json({
+        capabilities: ['completion', 'tools', 'thinking'],
+        model_info: { 'qwen3.context_length': 65536 },
+        thinking: { values: [false, true], default: true },
+      });
+    assert.equal(path, '/v1/chat/completions');
+    const body = (await request.json()) as { reasoning_effort?: string };
+    efforts.push(body.reasoning_effort);
+    return body.reasoning_effort === 'none'
+      ? reply({ role: 'assistant', content: '{"run":true,"source":"read"}' })
+      : reply({ role: 'assistant', content: '' }, 'length');
+  };
+  const credential = { type: 'endpoint' as const, url: 'http://127.0.0.1:1/v1' };
+  const [definition] = await createPiModelBackend({ fetch: globalThis.fetch }).catalog(
+    'compatible',
+    'api_key',
+    credential,
+  );
+  const selected: ModelAccess = {
+    provider: 'compatible',
+    method: 'api_key',
+    definition,
+    effort: 'high',
+    read: async () => credential,
+  };
+  const curator = createPiMemoryCurator({
+    provider: 'compatible',
+    resolve: async () => selected,
+  });
+  const result = await curator.curate(
+    {
+      task: 'review',
+      instructions: 'Return JSON.',
+      input: {},
+      automatic: false,
+    },
+    AbortSignal.timeout(30_000),
+  );
+  assert.deepEqual(result, { run: true, source: 'read' });
+  assert.deepEqual(efforts, ['high', 'none']);
 });
 
 test('a rewritten tool call id never takes an id already in the conversation', async (t) => {
