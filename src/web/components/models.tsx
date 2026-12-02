@@ -1032,6 +1032,7 @@ export function ModelSettings({ onDirtyChange }: { onDirtyChange?(dirty: boolean
 
 export interface ModelTarget {
   title: string;
+  allowDefaultsWithoutModels?: boolean;
   value: ModelRoute | null;
   defaults: Array<{ value: 'light' | null; label: string; model: ModelSelection | null }>;
   usage?: WorkUsage;
@@ -1115,7 +1116,7 @@ export function ModelPicker({
   );
   const current = useRef(available);
   current.current = available;
-  const canChoose = available.length > 0 || Boolean(target?.defaults.length);
+  const canChoose = available.length > 0 || Boolean(target?.allowDefaultsWithoutModels);
   const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const choices = available
     .filter(

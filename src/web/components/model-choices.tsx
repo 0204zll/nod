@@ -72,6 +72,7 @@ function laneTarget(
       background: 'Model for work Nod starts on its own',
       delegate: 'Model for subagents',
     }[lane],
+    allowDefaultsWithoutModels: lane === 'delegate',
     value: value === 'light' ? value : kept(data, value),
     defaults:
       lane === 'delegate'
@@ -290,7 +291,7 @@ export function ModelSentences() {
             manageConnections={false}
             target={laneTarget(data, 'delegate')}
             label={
-              delegate ? (modelOf(data, delegate)?.name ?? delegate.modelId) : 'automatic selection'
+              delegate ? (modelOf(data, delegate)?.name ?? unavailableLabel) : 'automatic selection'
             }
           />
           {data.delegateUnavailable ? ', currently unavailable. Using automatic selection' : ''}
