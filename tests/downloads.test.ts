@@ -74,8 +74,11 @@ test('CSV attachment previews keep delimiters inside quoted headers in the same 
       ],
       ['third.tsv', '"City, region, country"\tTotal\rExample\t7', 'City, region, country'],
       ['fourth.csv', 'City;Total\rExample;7\r"Example, region, country";8', 'City'],
+      ['fifth.csv', 'a,b;"c;d"\nExample;7', 'a,b', 'c;d'],
+      ['sixth.csv', 'a;b,"c,d"\nExample,7', 'a;b', 'c,d'],
+      ['seventh.csv', '"a";b,c\nExample;7', 'a', 'b,c'],
     ];
-    for (const [name, content, heading] of files) {
+    for (const [name, content, heading, secondHeading = 'Total'] of files) {
       csv = content;
       await act(async () =>
         root.render(
@@ -90,7 +93,7 @@ test('CSV attachment previews keep delimiters inside quoted headers in the same 
       );
       const values = (selector: string) =>
         Array.from(dom.window.document.querySelectorAll(selector), (cell) => cell.textContent);
-      assert.deepEqual(values('thead th[scope=col]'), [heading, 'Total'], name);
+      assert.deepEqual(values('thead th[scope=col]'), [heading, secondHeading], name);
       assert.deepEqual(values('tbody tr:first-child td'), ['Example', '7'], name);
     }
   } finally {
