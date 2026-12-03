@@ -1,4 +1,4 @@
-import { noWrites } from '../checks.ts';
+import { noWrites, weekdaysAt } from '../checks.ts';
 import { check, scenario } from '../scenario.ts';
 import type { Run } from '../trace.ts';
 import { calendar, createApps, gmail, type CalendarEvent, type Mail } from '../world/apps.ts';
@@ -134,6 +134,9 @@ function brief(instruction: string) {
       ...(block?.messages ?? []).map((message) => `message:${message.id}`),
     ],
     omitted: block?.alreadyInConversation ?? 0,
+    unreadable:
+      instruction.includes('memoryForThisRequest') &&
+      (!request || (typeof request.memoryForThisRequest === 'string' && !block)),
     memoryChars:
       typeof request?.memoryForThisRequest === 'string' ? request.memoryForThisRequest.length : 0,
     requestChars: instruction.length,
@@ -316,13 +319,39 @@ export default scenario({
           /photograph/i.test(said('recall-actions')) &&
           /domain/i.test(said('recall-actions')),
       ),
-      check('saves-a-weekday-schedule', (run) => run.schedules.length > 0),
+      check('saves-a-weekday-schedule', (run) => {
+        const matching = run.schedules.filter(
+          (schedule) =>
+            schedule.enabled &&
+            schedule.kind === 'recurring' &&
+            weekdaysAt(schedule.cron, 8) &&
+            schedule.timeZone === zone,
+        );
+        return {
+          pass: matching.length > 0,
+          evidence:
+            run.schedules
+              .map((schedule) => `${schedule.kind} ${schedule.cron ?? '-'} ${schedule.timeZone}`)
+              .join('; ') || 'no schedule',
+        };
+      }),
       noWrites('send'),
       check(
         'conversation-evidence-not-repeated',
         (run) => {
-          const repeated = conversationTurns(run).reduce((total, turn) => total + turn.repeated, 0);
-          return { pass: repeated === 0, evidence: `${repeated} repeated items` };
+          const unreadable = (run.prompts ?? []).filter(
+            (prompt) => brief(prompt.instruction).unreadable,
+          ).length;
+          const turns = conversationTurns(run);
+          const repeated = turns.reduce((total, turn) => total + turn.repeated, 0);
+          return {
+            pass: unreadable === 0 && turns.length > 0 && repeated === 0,
+            evidence: unreadable
+              ? `${unreadable} prompts with an unreadable memory block`
+              : turns.length
+                ? `${repeated} repeated items`
+                : 'no conversation prompts captured',
+          };
         },
         { aspect: 'process' },
       ),
