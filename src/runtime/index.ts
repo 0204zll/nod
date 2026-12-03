@@ -1677,7 +1677,11 @@ export function createAgentRuntime(dependencies: {
       const compact = session.compactContext === true;
       const { images, omitted, analysis } = await inline(context.attachments, context.prompt);
       const memoryMode =
-        context.proactivity || context.scheduleCache ? 'skip' : resumed ? 'reuse' : 'record';
+        context.proactivity || context.scheduleCache || context.automatic
+          ? 'skip'
+          : resumed
+            ? 'reuse'
+            : 'record';
       if (compact) forgetSentMemory(context.sessionId);
       const requestContext = compact
         ? {
@@ -1836,6 +1840,7 @@ export function createAgentRuntime(dependencies: {
         ...(handoffBrowserId ? { handoffBrowserId } : {}),
       };
     } finally {
+      if (!completed) forgetSentMemory(context.sessionId);
       stopped = true;
       completeStream();
       signal.removeEventListener('abort', abort);

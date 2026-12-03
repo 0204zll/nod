@@ -11,6 +11,7 @@ import { createAgentRuntime } from '../src/runtime/index.ts';
 import { forgetSentMemory } from '../src/runtime/prompt.ts';
 import { fakeComputer, fakeWorkspace } from './runtime-fixtures.ts';
 
+type Message = MemoryBrief['messages'][number];
 const message = (id: string) => ({
   id,
   role: 'user',
@@ -47,6 +48,7 @@ async function harness(t: test.TestContext) {
     resumed: false,
     compact: false,
     compactDuring: false,
+    fail: false,
     prompts: [] as string[],
     brief: brief([]),
   };
@@ -59,6 +61,7 @@ async function harness(t: test.TestContext) {
         dispose() {},
         async prompt(text) {
           state.prompts.push(text);
+          if (state.fail) throw new Error('model unavailable');
           if (state.compactDuring)
             options.onEvent({
               type: 'provider_usage',
@@ -88,14 +91,22 @@ async function harness(t: test.TestContext) {
   t.after(() => runtime.dispose());
   const sessionId = `s${randomUUID().replaceAll('-', '').slice(0, 12)}`;
   const turn = async (
-    next: { ids: string[]; resumed?: boolean; compact?: boolean; compactDuring?: boolean },
+    next: {
+      ids: string[];
+      messages?: Message[];
+      resumed?: boolean;
+      compact?: boolean;
+      compactDuring?: boolean;
+      fail?: boolean;
+    },
     extra: Partial<RuntimeContext> = {},
     session = sessionId,
   ) => {
-    state.brief = brief(next.ids);
+    state.brief = next.messages ? { ...brief([]), messages: next.messages } : brief(next.ids);
     state.resumed = next.resumed ?? true;
     state.compact = next.compact ?? false;
     state.compactDuring = next.compactDuring ?? false;
+    state.fail = next.fail ?? false;
     await runtime.runTurn({
       ...({} as RuntimeContext),
       threadId: `t-${session}`,
@@ -202,4 +213,46 @@ test('a normal turn after a proactive turn gets the full evidence', async (t) =>
   await turn({ ids: ['a'], resumed: false });
   await turn({ ids: ['a', 'b'] }, { background: true, proactivity });
   assert.deepEqual(ids(await turn({ ids: ['a', 'b', 'c'] })), ['a', 'b', 'c']);
+});
+
+test('automatic turns always carry the full evidence', async (t) => {
+  const { turn } = await harness(t);
+  await turn({ ids: ['a', 'b'], resumed: false });
+  const automatic = await turn({ ids: ['a', 'b'] }, { automatic: true });
+  assert.deepEqual(ids(automatic), ['a', 'b']);
+  assert.equal(memory(automatic)?.alreadyInConversation, undefined);
+  assert.deepEqual(ids(await turn({ ids: ['a', 'b'] })), ['a', 'b']);
+});
+
+test('a turn that fails before finishing does not mark its evidence as seen', async (t) => {
+  const { turn } = await harness(t);
+  await turn({ ids: ['a', 'b'], resumed: false });
+  await assert.rejects(turn({ ids: ['a', 'b', 'c'], fail: true }));
+  assert.deepEqual(ids(await turn({ ids: ['a', 'b', 'c'] })), ['a', 'b', 'c']);
+});
+
+test('the omitted count survives the final budget when the block is nearly full', async (t) => {
+  const { turn } = await harness(t);
+  const budget = 32_000;
+  const wide = (id: string): Message => ({ ...message(id), text: 'x'.repeat(500) });
+  const name = (index: number) => `m${String(index).padStart(3, '0')}`;
+  const shortLength = (items: Message[]) =>
+    JSON.stringify({
+      mode: 'recall',
+      shortened: true,
+      facts: [],
+      messages: items.map((item) => ({ ...item, text: item.text.slice(0, 400), shortened: true })),
+      searches: [],
+    }).length;
+  const items: Message[] = [];
+  while (shortLength([...items, wide(name(items.length))]) <= budget)
+    items.push(wide(name(items.length)));
+  if (budget - shortLength(items) < 10) items.pop();
+  const last = items.at(-1)!;
+  last.id += 'p'.repeat(budget - shortLength(items) - 10);
+  const everything = [message('a'), ...items];
+  await turn({ ids: [], messages: [message('a')], resumed: false });
+  const second = await turn({ ids: [], messages: everything });
+  assert.equal(memory(second)?.alreadyInConversation, 1);
+  assert.deepEqual(ids(await turn({ ids: [], messages: everything })), [last.id]);
 });

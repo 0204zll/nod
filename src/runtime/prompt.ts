@@ -96,6 +96,8 @@ export function forgetSentMemory(sessionId: string) {
   sentMemory.delete(sessionId);
 }
 
+const alreadyInConversationReserve = 64;
+
 export function unsentMemory(
   sessionId: string,
   brief: MemoryBrief,
@@ -114,7 +116,10 @@ export function unsentMemory(
   const facts = brief.facts.filter((note) => !seen.has(factKey(note)));
   const messages = brief.messages.filter((message) => !seen.has(`m|${message.id}`));
   const omitted = brief.facts.length - facts.length + brief.messages.length - messages.length;
-  const result = memoryForPrompt({ ...brief, facts, messages }, 32_000) as MemoryBrief;
+  const result = memoryForPrompt(
+    { ...brief, facts, messages },
+    omitted ? 32_000 - alreadyInConversationReserve : 32_000,
+  ) as MemoryBrief;
   for (const note of result.facts) {
     const original = facts.find(({ path }) => path === note.path);
     if (original) seen.add(factKey(original));
