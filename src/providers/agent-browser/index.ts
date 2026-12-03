@@ -546,22 +546,19 @@ export function createAgentBrowserComputer(options: {
   }
 
   function ownerBrowser(saved: StoredScreen, signal?: AbortSignal): Promise<string> {
-    owner.launching ??= (async () => {
-      if (owner.cdpUrl) {
-        if (!owner.watch?.open()) await watchOwner(owner.cdpUrl).catch(() => {});
-        return owner.cdpUrl;
-      }
-      return launchOwner(saved, signal);
-    })().finally(() => delete owner.launching);
+    if (owner.cdpUrl && (!owner.watch || owner.watch.open())) return Promise.resolve(owner.cdpUrl);
+    delete owner.cdpUrl;
+    delete owner.watch;
+    owner.launching ??= launchOwner(saved, signal).finally(() => delete owner.launching);
     return owner.launching;
   }
 
   async function launchOwner(saved: StoredScreen, signal?: AbortSignal) {
     const { config, initScript } = await browserFiles();
+    const service = { cwd: runtimeRoot, env: serviceEnvironment(), timeoutMs: 30_000 };
+    await run(executable, ['--namespace', namespace, 'close', '--all'], service).catch(() => {});
     if (!owner.replaced) {
       owner.replaced = true;
-      const service = { cwd: runtimeRoot, env: serviceEnvironment(), timeoutMs: 30_000 };
-      await run(executable, ['--namespace', namespace, 'close', '--all'], service).catch(() => {});
       const info = await run(
         executable,
         [
@@ -582,9 +579,15 @@ export function createAgentBrowserComputer(options: {
       for (const profile of await readdir(resolve(runtimeRoot, 'profiles')).catch(() => []))
         if (profile !== ownerSession)
           await rm(resolve(runtimeRoot, 'profiles', profile), { recursive: true, force: true });
-      if (socketDir)
-        for (const file of await readdir(socketDir).catch(() => []))
-          if (file.endsWith('.target')) await rm(resolve(socketDir, file), { force: true });
+    }
+    if (owner.socketDir)
+      for (const file of await readdir(owner.socketDir).catch(() => []))
+        if (file.endsWith('.target')) await rm(resolve(owner.socketDir, file), { force: true });
+    for (const state of browsers.values()) {
+      if (!state.socket || state.closing) continue;
+      state.started = false;
+      delete state.socket;
+      forgetTabs(state);
     }
     owner.proxy ??= createBrowserProxy({ privateNetwork });
     const proxyUrl = await owner.proxy.url();
@@ -1397,7 +1400,15 @@ export function createAgentBrowserComputer(options: {
               () => undefined,
               (error: unknown) => error,
             );
-            const after = await devtools?.document().catch(() => undefined);
+            let after = await devtools?.document().catch(() => undefined);
+            if (!after && failure instanceof DaemonCommandError) {
+              const fresh = await inspector(state, signal).catch(() => undefined);
+              try {
+                after = await fresh?.document().catch(() => undefined);
+              } finally {
+                fresh?.close();
+              }
+            }
             const moved = Boolean(before && after && before !== after);
             if (failure && !(failure instanceof DaemonCommandError && moved)) throw failure;
             if (moved && (state.saved.scripted || state.sealedDocument)) {
