@@ -166,6 +166,7 @@ async function cardMap(
 }
 
 const running = new Map<string, AbortController>();
+const runningFences = new Map<string, { fenceToken: number; markLeaseLost: () => void }>();
 const inflight = new Set<Promise<void>>();
 let stopping = false;
 let nextStop = new AbortController();
@@ -1741,6 +1742,7 @@ async function failTurn(
     failure,
     contextExhausted,
     cause,
+    onlyExpired = false,
     expected = false,
     type,
   }: {
@@ -1748,6 +1750,7 @@ async function failTurn(
     failure?: 'model' | 'offline' | 'unknown';
     contextExhausted?: boolean;
     cause?: Pick<ScheduleRunPresentation, 'reason' | 'code' | 'link'>;
+    onlyExpired?: boolean;
     expected?: boolean;
     type?: string;
   } = {},
@@ -1792,8 +1795,10 @@ async function failTurn(
            AND NOT EXISTS (SELECT 1 FROM messages m JOIN chain c ON c.id=m.turn_id
              WHERE m.owner_id=$2 AND m.role='user'
                AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.owner_id=$2 AND t.source_message_id=m.id AND t.state='open'))) AS handed_off
-         FROM turns u WHERE u.id=$1 AND u.owner_id=$2 AND u.status='running' FOR UPDATE`,
-        [turnId, ownerId, thread.id],
+         FROM turns u WHERE u.id=$1 AND u.owner_id=$2 AND u.status='running'
+           AND (NOT $4::boolean OR (u.lease_expires_at IS NOT NULL AND u.lease_expires_at<=now()))
+         FOR UPDATE`,
+        [turnId, ownerId, thread.id, onlyExpired],
       )
     ).rows[0];
     if (!turn) return;
@@ -1967,16 +1972,22 @@ export async function sweepExpiredTurns({
   );
   let swept = 0;
   for (const row of rows) {
-    const expired = await pool
-      .query<{ id: string }>(
-        `SELECT id FROM turns
-         WHERE id=$1 AND owner_id=$2 AND status='running' AND lease_expires_at IS NOT NULL AND lease_expires_at<=now()`,
-        [row.id, ownerId],
-      )
-      .then((res) => res.rowCount ?? 0);
+    const active = running.get(row.id);
+    const fenced = runningFences.get(row.id);
+    if (active && fenced && !stopping && !active.signal.aborted) {
+      const renewed = await pool.query(
+        `UPDATE turns SET lease_expires_at=now()+($3::bigint * interval '1 millisecond')
+         WHERE id=$1 AND owner_id=$2 AND status='running' AND fence_token=$4`,
+        [row.id, ownerId, turnLeaseMs, fenced.fenceToken],
+      );
+      if (renewed.rowCount) continue;
+    }
     const cause = interruption(running.has(row.id), desktop);
-    if (expired && (await failTurn(row.id, present, interrupted, { cause }))) swept++;
-    abortTurns([row.id]);
+    if (await failTurn(row.id, present, interrupted, { cause, onlyExpired: true })) {
+      swept++;
+      fenced?.markLeaseLost();
+      abortTurns([row.id]);
+    }
   }
   return swept;
 }
@@ -2353,7 +2364,6 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
   let failure: 'model' | 'offline' | 'unknown' = 'unknown';
   let modelFailure: ModelFailure = { kind: 'unknown' };
   let modelOutput = false;
-  let retrying = false;
   let settledTurn = false;
   if (work)
     dependencies.analytics?.({
@@ -2370,6 +2380,13 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
   running.set(turnId, controller);
   if (stopping) controller.abort();
   let leaseLost = false;
+  if (fenceToken !== undefined)
+    runningFences.set(turnId, {
+      fenceToken,
+      markLeaseLost: () => {
+        leaseLost = true;
+      },
+    });
   const renewLease = () => {
     if (settledTurn || signal.aborted || stopping) return;
     void pool
@@ -3488,7 +3505,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         }, pool).catch(() => false);
         if (requeued) {
           settledTurn = true;
-          retrying = true;
+          outcome = 'retried';
           refresh();
           return;
         }
@@ -3523,7 +3540,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
           if (rowCount) refresh();
         })
         .catch((error: unknown) => logFailure('turn_cancellation_failed', error));
-    if (work && !retrying)
+    if (work)
       dependencies.analytics?.({
         event: 'turn_completed',
         properties: {
@@ -3562,6 +3579,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         },
       });
     running.delete(turnId);
+    runningFences.delete(turnId);
   }
 }
 

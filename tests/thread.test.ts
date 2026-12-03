@@ -4277,7 +4277,7 @@ test(
         );
         await recordRun(stranded);
         await db.pool.query(
-          "UPDATE turns SET lease_expires_at=now()-interval '1 second' WHERE id=ANY($1::uuid[])",
+          "UPDATE turns SET lease_expires_at=now()-interval '1 second',fence_token=fence_token+1 WHERE id=ANY($1::uuid[])",
           [[asleep, stranded]],
         );
         await thread.sweepExpiredTurns({ desktop: true });
@@ -4455,15 +4455,26 @@ test(
               .rows[0]?.retry_count,
             1,
           );
+          const retryWindowStarts = analyticsEvents
+            .slice(beforeAnalytics)
+            .filter(
+              (event) =>
+                event.event === 'turn_started' && event.properties.work_type === 'scheduled',
+            );
           const retryWindowEvents = analyticsEvents
             .slice(beforeAnalytics)
             .filter(
               (event) =>
                 event.event === 'turn_completed' && event.properties.work_type === 'scheduled',
             );
+          assert.equal(retryWindowStarts.length, retryWindowEvents.length);
           assert.equal(
             retryWindowEvents.some((event) => event.properties.outcome === 'interrupted'),
             false,
+          );
+          assert.deepEqual(
+            retryWindowEvents.map((event) => event.properties.outcome),
+            ['retried', 'succeeded'],
           );
           assert.equal(
             retryWindowEvents.find(
@@ -4489,16 +4500,30 @@ test(
             'sleep-wake-schedule-fixture',
           );
           await enteredSleep;
+          const beforeSleepAnalytics = analyticsEvents.length;
           const orphanTurnId = randomUUID();
           await db.pool.query(
             `INSERT INTO turns(id,owner_id,thread_id,session_id,source,prompt,status,background,started_at,lease_expires_at,fence_token)
              VALUES($1,$2,$3,$1,'schedule','orphan-crashed-turn','running',true,now()-interval '5 minutes',now()-interval '2 minutes',1)`,
             [orphanTurnId, ownerId, threadId],
           );
+          await db.pool.query(
+            "UPDATE turns SET lease_expires_at=now()-interval '2 minutes' WHERE id=$1",
+            [sleeping.turnId],
+          );
           const swept = await thread.sweepExpiredTurns({ present: presentInterruption });
           assert.equal(swept, 1);
           assert.equal(await turnStatus(orphanTurnId), 'failed');
           assert.equal(await turnStatus(sleeping.turnId), 'running');
+          assert.equal(
+            (
+              await db.pool.query<{ renewed: boolean }>(
+                'SELECT lease_expires_at>now() AS renewed FROM turns WHERE id=$1',
+                [sleeping.turnId],
+              )
+            ).rows[0]?.renewed,
+            true,
+          );
           await db.pool.query(
             "UPDATE turns SET lease_expires_at=now()-interval '2 minutes' WHERE id=$1",
             [sleeping.turnId],
@@ -4506,6 +4531,15 @@ test(
           wakeSleep();
           await waitFor(settled(sleeping.turnId));
           assert.equal(await turnStatus(sleeping.turnId), 'succeeded');
+          assert.equal(
+            analyticsEvents
+              .slice(beforeSleepAnalytics)
+              .some(
+                (event) =>
+                  event.event === 'turn_completed' && event.properties.outcome === 'interrupted',
+              ),
+            false,
+          );
           assert.deepEqual(
             (
               await db.pool.query(

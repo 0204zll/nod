@@ -4168,6 +4168,19 @@ test('scheduled runs never drop substantive plain text and keep conditional watc
   assert.equal(quietPrompts, 1);
   assert.deepEqual(quiet.replies, []);
 
+  let lowercaseQuietPrompts = 0;
+  const lowercaseQuiet = await fixture(
+    async (_tools, emit) => {
+      lowercaseQuietPrompts++;
+      emit({ type: 'message_start' });
+      emit({ type: 'final', text: 'Checked synthetic feed — no_reply.' });
+      emit({ type: 'message_end', status: 'succeeded' });
+    },
+    { background: true, scheduledRun: true },
+  );
+  assert.equal(lowercaseQuietPrompts, 1);
+  assert.deepEqual(lowercaseQuiet.replies, []);
+
   let watchNudgePrompts = 0;
   const watchConfirmedQuiet = await fixture(
     async (_tools, emit) => {
@@ -4183,6 +4196,73 @@ test('scheduled runs never drop substantive plain text and keep conditional watc
   );
   assert.equal(watchNudgePrompts, 2);
   assert.deepEqual(watchConfirmedQuiet.replies, []);
+
+  let politeDeclinePrompts = 0;
+  const politeDecline = await fixture(
+    async (_tools, emit) => {
+      politeDeclinePrompts++;
+      emit({ type: 'message_start' });
+      emit({
+        type: 'final',
+        text:
+          politeDeclinePrompts === 1
+            ? 'Checked synthetic alerts; all systems healthy.'
+            : 'Nothing new to report this time.',
+      });
+      emit({ type: 'message_end', status: 'succeeded' });
+    },
+    { background: true, scheduledRun: true },
+  );
+  assert.equal(politeDeclinePrompts, 2);
+  assert.deepEqual(politeDecline.replies, []);
+
+  let failedNudgePrompts = 0;
+  const failedNudge = await fixture(
+    async (_tools, emit) => {
+      failedNudgePrompts++;
+      if (failedNudgePrompts === 1) {
+        emit({ type: 'message_start' });
+        emit({ type: 'final', text: 'Synthetic weekly summary ready before nudge 429.' });
+        emit({ type: 'message_end', status: 'succeeded' });
+        return;
+      }
+      emit({ type: 'message_start' });
+      emit({
+        type: 'error',
+        message: '429 Too Many Requests',
+        failure: { kind: 'rate_limited', status: 429 },
+      });
+    },
+    { background: true, scheduledRun: true },
+  );
+  assert.equal(failedNudgePrompts, 2);
+  assert.equal(failedNudge.result.status, 'succeeded');
+  assert.deepEqual(failedNudge.replies, ['Synthetic weekly summary ready before nudge 429.']);
+
+  const scheduledTask = await fixture(
+    async (tools, emit) => {
+      emit({ type: 'message_start' });
+      emit({ type: 'text_delta', text: 'Synthetic scheduled task progress note.' });
+      emit({ type: 'message_end', status: 'succeeded', beforeTool: 'apps' });
+      await call(tools, 'apps', { action: 'CALENDAR_LIST_EVENTS', args: {} });
+      emit({ type: 'message_start' });
+      emit({ type: 'final', text: '' });
+      emit({ type: 'message_end', status: 'succeeded' });
+    },
+    {
+      background: true,
+      scheduledRun: true,
+      taskContext: {
+        id: randomUUID(),
+        title: 'Synthetic scheduled task',
+        brief: 'Complete the scheduled task.',
+        doneWhen: 'The note is delivered.',
+        revision: 1,
+      },
+    },
+  );
+  assert.equal(scheduledTask.result.status, 'succeeded');
+  assert.deepEqual(scheduledTask.replies, ['Synthetic scheduled task progress note.']);
 
   let observedPrompts = 0;
   const observedWatch = await fixture(
@@ -4205,7 +4285,7 @@ test('scheduled runs never drop substantive plain text and keep conditional watc
     },
     { background: true, scheduledRun: true },
   );
-  assert.equal(observedPrompts, 2);
+  assert.equal(observedPrompts, 1);
   assert.deepEqual(observedWatch.replies, []);
 
   let sharedFilePrompts = 0;

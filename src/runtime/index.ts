@@ -439,7 +439,14 @@ export function createAgentRuntime(dependencies: {
     const speaks = !context.proactivity && (!context.background || Boolean(context.taskContext));
     const isQuietScheduleSignal = (value: string) =>
       /^\s*`?NO_REPLY`?(?:\b|$)/i.test(value) ||
-      (value.trim().length <= 200 && /\bNO_REPLY\b/.test(value));
+      (value.trim().length <= 200 && /\bNO_REPLY\b/i.test(value));
+    const isQuietNudgeReply = (value: string) =>
+      isQuietScheduleSignal(value) ||
+      (value.trim().length <= 240 &&
+        !/[\r\n]/.test(value.trim()) &&
+        /\b(?:nothing(?:\s+\w+){0,3}\s+to\s+(?:send|report|share|deliver|flag|alert|message|notify)|no\s+(?:new\s+)?(?:updates?|alerts?|changes?|messages?|items?|results?)(?:\s+to\s+(?:send|report|share|deliver))?|stay(?:ing)?\s+(?:quiet|silent)|no\s+(?:message|reply|alert|action)\s+(?:needed|required|necessary)|nothing\s+(?:changed|new\b.*report))\b/i.test(
+          value,
+        ));
     const stripToolMarkup = (text: string) =>
       text
         .replace(/<invoke\b[\s\S]*?(?:<\/invoke>|$)/gi, '')
@@ -1736,30 +1743,43 @@ export function createAgentRuntime(dependencies: {
         !speaks &&
         status === 'succeeded' &&
         !stopped &&
-        !reported
+        !reported &&
+        !scheduleObserved
       ) {
         const undelivered = finalText.trim();
         if (undelivered && !isQuietScheduleSignal(undelivered)) {
           finalText = '';
           answered = false;
-          await session!.prompt(
-            instruct(
-              'You ended this scheduled run with plain text instead of calling send_message, so nothing was sent to the owner.\nIf this schedule asks for a delivery in every run (such as a briefing, digest, reminder or report) or found an alert, useful result or blocker the owner asked for, call send_message now with the complete message for the owner, or ask_user when blocked on a necessary question. Otherwise—when this is a watch, check-in or background action with nothing to send—reply with NO_REPLY and call no tools.',
-            ),
-            [],
-            undefined,
-            observer?.stable ?? scheduled?.stable,
-          );
-          await settlePrompt();
+          let nudgeSucceeded = false;
+          try {
+            await session!.prompt(
+              instruct(
+                'You ended this scheduled run with plain text instead of calling send_message, so nothing was sent to the owner.\nIf this schedule asks for a delivery in every run (such as a briefing, digest, reminder or report) or found an alert, useful result or blocker the owner asked for, call send_message now with the complete message for the owner, or ask_user when blocked on a necessary question. Otherwise—when this is a watch, check-in or background action with nothing to send—reply with NO_REPLY and call no tools.',
+              ),
+              [],
+              undefined,
+              observer?.stable ?? scheduled?.stable,
+            );
+            await settlePrompt();
+            nudgeSucceeded = true;
+          } catch (error) {
+            if (stopped || signal.aborted) throw error;
+            modelError = undefined;
+            modelIncomplete = undefined;
+            contextExhausted = false;
+          }
           if (status === 'succeeded' && !stopped && !reported && !scheduleObserved) {
-            const retryText = finalText.trim();
-            if (retryText && !isQuietScheduleSignal(retryText)) await deliverReply(retryText);
+            if (!nudgeSucceeded) await deliverReply(undelivered);
+            else {
+              const retryText = finalText.trim();
+              if (retryText && !isQuietNudgeReply(retryText)) await deliverReply(retryText);
+            }
           }
         }
       }
       if (
+        speaks &&
         !context.proactivity &&
-        !context.scheduledRun &&
         status === 'succeeded' &&
         !answered &&
         !reported &&
