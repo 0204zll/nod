@@ -75,6 +75,11 @@
   color: var(--primary);
   background: transparent;
 }
+.card-pick-input:has(.card-pick-write:focus-visible) {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+  border-radius: 6px;
+}
 .card-pick-write {
   flex: 1 1 auto;
   min-width: 0;

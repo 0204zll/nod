@@ -227,7 +227,7 @@ export function AnswerChoices({
               }}
             >
               <span
-                className="choice-card-radio"
+                className="card-radio"
                 data-multiple={multiple || undefined}
                 data-on={on || undefined}
                 aria-hidden="true"

@@ -1,4 +1,4 @@
-import { createContext, Fragment, useContext, useEffect, useState, type ReactNode } from 'react';
+import { Fragment, useContext, useEffect, useState, type ReactNode } from 'react';
 import { appPagePath, appPages } from '../../shared/app-links';
 import {
   compareColumn,
@@ -9,21 +9,10 @@ import {
   type Presentation,
 } from '../../shared/presentation';
 import { copyContent } from '../lib/clipboard';
+import { CardPickContext, type CardPick } from './card-pick-context';
 import { AlertCircle, Check, ChevronDown, Copy, ExternalLink, PenLine, Send } from './icons';
 
-export interface CardPick {
-  chosen: number[];
-  written: string;
-  multiple?: boolean;
-  disabled: boolean;
-  sent: boolean;
-  choose(index: number): void;
-  write(text: string): void;
-  send(fallback?: string): void;
-  skip(): void;
-}
-
-export const CardPickContext = createContext<CardPick | null>(null);
+export { CardPickContext, type CardPick };
 
 const hostLabel = (link: string) => new URL(link).hostname.replace(/^www\./, '');
 
@@ -346,7 +335,13 @@ function Tiles({ visual }: { visual: Visual<'items'> }) {
   );
 }
 
-export function Items({ visual }: { visual: Visual<'items'> }) {
+export function Items({
+  visual,
+  preferList = false,
+}: {
+  visual: Visual<'items'>;
+  preferList?: boolean;
+}) {
   const pick = useContext(CardPickContext);
   const count = visual.items.length;
   const gallery =
@@ -356,6 +351,7 @@ export function Items({ visual }: { visual: Visual<'items'> }) {
     );
   const explicitTiles =
     visual.layout === 'tiles' &&
+    !preferList &&
     !pick &&
     count <= 6 &&
     visual.items.every(

@@ -276,23 +276,6 @@ button.choice-card-row[aria-disabled='true'] {
   cursor: default;
   opacity: 0.6;
 }
-.choice-card-radio {
-  display: grid;
-  place-items: center;
-  flex: 0 0 18px;
-  width: 18px;
-  height: 18px;
-  border: 1.5px solid var(--gray-50);
-  border-radius: 50%;
-  color: var(--primary-foreground);
-}
-.choice-card-radio[data-multiple] {
-  border-radius: 5px;
-}
-.choice-card-radio[data-on] {
-  border-color: var(--primary);
-  background: var(--primary);
-}
 .choice-card-pen {
   display: grid;
   place-items: center;

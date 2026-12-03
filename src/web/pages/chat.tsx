@@ -2,6 +2,9 @@ import { Tooltip } from '../components/tooltip';
 import { ResetChat } from '../components/reset-chat';
 import {
   Fragment,
+  lazy,
+  Suspense,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -11,8 +14,11 @@ import {
 } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { ArrowDown, Check, CornerUpLeft, LoaderCircle, Repeat, Route } from '../components/icons';
-import { TraceDrawer } from '../components/trace-drawer';
 import { readUiPreference, writeUiPreference } from '../lib/ui-preferences';
+
+const TraceDrawer = lazy(() =>
+  import('../components/trace-drawer').then((m) => ({ default: m.TraceDrawer })),
+);
 import type {
   Activity,
   AppState,
@@ -189,7 +195,7 @@ function Working({
   );
 }
 
-function SenderOffer({ apps }: { apps: string[] }) {
+function SenderOffer({ apps, standalone }: { apps: string[]; standalone?: boolean }) {
   const connections = usePageData<Connection[]>('/api/apps');
   const catalog = usePageData<Connection[]>('/api/apps/catalog');
   const signIn = useAppSignIn({
@@ -211,7 +217,7 @@ function SenderOffer({ apps }: { apps: string[] }) {
         )
         .slice(0, 3)
     : [];
-  if (!offered.length) return <p className="task-bubble">{moreIdeasLead}</p>;
+  if (!offered.length) return standalone ? null : <p className="task-bubble">{moreIdeasLead}</p>;
   const start = (slug: string) =>
     void signIn.connect({
       service: slug,
@@ -219,10 +225,10 @@ function SenderOffer({ apps }: { apps: string[] }) {
         ?.connectionId,
     });
   const issue = signInIssue(signIn) || signIn.error;
-  return (
+  const content = (
     <>
       <p className="task-bubble">
-        {moreIdeasLead} You also get email from{' '}
+        {!standalone && `${moreIdeasLead} `}You also get email from{' '}
         {offered.map((slug, index) => (
           <Fragment key={slug}>
             {index > 0 && (index === offered.length - 1 ? ' and ' : ', ')}
@@ -253,6 +259,13 @@ function SenderOffer({ apps }: { apps: string[] }) {
         </p>
       )}
     </>
+  );
+  return standalone ? (
+    <article className="message message-assistant message-grouped" aria-label="Nod">
+      <div className="task-suggestions">{content}</div>
+    </article>
+  ) : (
+    content
   );
 }
 
@@ -372,18 +385,14 @@ function TaskCards({
     >
       <div className="task-suggestions">
         <p className="task-bubble">{suggestions.intro}</p>
-        <div className={`task-cards${suggestions.offer ? ' task-cards-offer' : ''}`}>
-          {suggestions.tasks.map(card)}
-        </div>
-        {!suggestions.offer && (
-          <Rise show={shown} index={suggestions.tasks.length} className="task-follow-up">
-            {suggestions.apps?.length ? (
-              <SenderOffer apps={suggestions.apps} />
-            ) : (
-              <p className="task-bubble">{moreIdeasLead}</p>
-            )}
-          </Rise>
-        )}
+        <div className="task-cards">{suggestions.tasks.map(card)}</div>
+        <Rise show={shown} index={suggestions.tasks.length} className="task-follow-up">
+          {suggestions.apps?.length ? (
+            <SenderOffer apps={suggestions.apps} />
+          ) : (
+            <p className="task-bubble">{moreIdeasLead}</p>
+          )}
+        </Rise>
       </div>
     </article>
   );
@@ -1055,14 +1064,15 @@ export function Chat({
   const phoneOffer = state.phoneOffer;
   const phoneOfferTurn = phoneOffer?.turnId;
   const phoneOfferMessageId =
-    phoneOfferTurn &&
+    phoneOffer?.messageId ??
+    (phoneOfferTurn &&
     !state.turns.some(
       (turn) => turn.id === phoneOfferTurn && ['queued', 'running'].includes(turn.status),
     )
       ? visibleMessages.findLast(
           (message) => message.role === 'assistant' && message.turnId === phoneOfferTurn,
         )?.id
-      : undefined;
+      : undefined);
   const cardOptionTexts = new Map<string, Set<string>>();
   for (const message of visibleMessages) {
     if (message.role !== 'assistant' || !message.presentation || message.answerChoices) continue;
@@ -1248,6 +1258,7 @@ export function Chat({
     retry.current = null;
     requestedSends.current = [];
     setReplyNotice('');
+    composer.current?.clearText();
     setSending(false);
     setError('');
     setStopping(false);
@@ -2351,7 +2362,13 @@ export function Chat({
       <ArtifactWorkspace
         className="chat-page"
         files={files}
-        aside={tracing && <TraceDrawer changed={state.turns} onClose={() => toggleTrace(false)} />}
+        aside={
+          tracing && (
+            <Suspense fallback={null}>
+              <TraceDrawer changed={state.turns} onClose={() => toggleTrace(false)} />
+            </Suspense>
+          )
+        }
       >
         {toolbarActions || desktopSettingsAvailable() ? (
           <>
@@ -2493,7 +2510,7 @@ export function Chat({
                       <span aria-hidden="true">New messages</span>
                     </div>
                   )}
-                  {message.suggestions ? (
+                  {message.suggestions && !message.suggestions.offer ? (
                     <TaskCards
                       id={message.id}
                       grouped={
@@ -2510,15 +2527,7 @@ export function Chat({
                           persistedIds,
                         )
                       }
-                      disabled={
-                        !state.configuration.llmReady ||
-                        welcoming ||
-                        spendingPaused ||
-                        (message.suggestions.offer === true &&
-                          allMessages
-                            .slice(allMessages.findIndex((item) => item.id === message.id) + 1)
-                            .some((item) => item.role === 'user' && !item.cardAnswer))
-                      }
+                      disabled={!state.configuration.llmReady || welcoming || spendingPaused}
                       onStart={(task, position) => {
                         captureAnalytics('task_card_started', {
                           ...(task.kind
@@ -2746,6 +2755,9 @@ export function Chat({
                       }
                     />
                   )}
+                  {message.suggestions?.offer && message.suggestions.apps?.length ? (
+                    <SenderOffer apps={message.suggestions.apps} standalone />
+                  ) : null}
                   {message.id === phoneOfferMessageId && phoneOffer && (
                     <PhoneOfferCard
                       offer={phoneOffer}

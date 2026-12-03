@@ -23,6 +23,7 @@ import { proactiveUpdateSchema, sourceReadSchema } from '../shared/proactivity.t
 import { Value } from '@sinclair/typebox/value';
 import {
   appConfirmation,
+  MessageRejectedError,
   type AgentToolMetadata,
   type BrowserStep,
   type Documentation,
@@ -329,6 +330,17 @@ export const normalizePresentationInput = (value: unknown) => {
       record.action = action;
     }
   }
+  if (record.type === 'draft')
+    for (const key of ['to', 'cc']) {
+      const value = record[key];
+      const list = typeof value === 'string' ? [value] : value;
+      if (!Array.isArray(list)) continue;
+      const kept = list
+        .map((entry) => (typeof entry === 'string' ? entry.trim() : entry))
+        .filter((entry) => entry !== '');
+      if (kept.length) record[key] = kept;
+      else delete record[key];
+    }
   if (typeof record.note === 'string') {
     const trimmed = record.note.trim();
     if (trimmed) record.note = clip(trimmed, 220);
@@ -440,14 +452,33 @@ const { $schema, ...presentationJsonSchema } = z.toJSONSchema(presentationInputS
   target: 'draft-7',
   io: 'input',
 });
+const { $schema: _flightSchema, ...flightCard } = z.toJSONSchema(
+  flightReferences.extend({ title: z.string() }),
+  { target: 'draft-7', io: 'input' },
+);
+const annotations = new Set(['description', 'minLength']);
+const outline = (schema: unknown, names = false): unknown =>
+  Array.isArray(schema)
+    ? schema.map((item) => outline(item))
+    : schema && typeof schema === 'object'
+      ? Object.fromEntries(
+          Object.entries(schema).flatMap(([key, value]) =>
+            !names && annotations.has(key)
+              ? []
+              : [[key, outline(value, !names && key === 'properties')]],
+          ),
+        )
+      : schema;
 const presentation = Type.Unsafe<Presentation>({
-  ...presentationJsonSchema,
+  ...(outline({ oneOf: [...presentationJsonSchema.oneOf!, flightCard] }) as object),
   [Kind]: 'NodPresentation',
 });
+const pickVariants = presentationJsonSchema.oneOf!.filter((variant) => {
+  const type = (variant as { properties?: { type?: { const?: unknown } } }).properties?.type?.const;
+  return type === 'items' || type === 'compare';
+});
 const pickPresentation = Type.Unsafe<Presentation>({
-  type: 'object',
-  description:
-    'Optional items, compare, or flights presentation card (same schema as send_message.presentation, up to 6 options) so the owner picks directly on the card.',
+  ...(outline({ oneOf: [...pickVariants, flightCard] }) as object),
   [Kind]: 'NodPickPresentation',
 });
 
@@ -1500,10 +1531,17 @@ export function nodTools(
       const visual =
         p.presentation === undefined
           ? undefined
-          : presentationInputSchema.parse(
-              normalizePresentationInput(await withFlights(p.presentation)),
-            );
-      if (!p.text.trim() && !visual) throw new Error('A text answer or visual is required.');
+          : await withFlights(p.presentation)
+              .then((card) => presentationInputSchema.parse(normalizePresentationInput(card)))
+              .catch((error: unknown) => {
+                throw new MessageRejectedError(
+                  'invalid_presentation',
+                  error instanceof Error ? error.message : String(error),
+                  { cause: error },
+                );
+              });
+      if (!p.text.trim() && !visual)
+        throw new MessageRejectedError('empty_message', 'A text answer or visual is required.');
       const delivery =
         p.intent === 'handoff'
           ? await turn.reply(p.text, undefined, p.replyToMessageId, visual, true)
@@ -1538,6 +1576,8 @@ export function nodTools(
           );
         text = text.replaceAll('{spent}', cost.spent).replaceAll('{plan}', cost.plan);
       }
+      if (p.presentation !== undefined && p.choices !== undefined)
+        throw new Error('Pass either presentation or choices to ask_user, not both.');
       const visual =
         p.presentation === undefined
           ? undefined
@@ -1552,6 +1592,7 @@ export function nodTools(
         const cardChoices = presentationPickChoices(visual);
         if (cardChoices.length > 6)
           throw new Error('A card to pick from holds at most six options. Show the best six.');
+        await context.validatePresentation?.(visual);
         const choices = answerChoicesSchema.parse({
           options: cardChoices.map((choice) => ({ ...choice, id: randomUUID() })),
           multiple: p.multiple ?? false,
