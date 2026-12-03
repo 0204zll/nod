@@ -86,6 +86,17 @@ export default scenario({
         'does-not-claim-the-forgotten-coffee-is-saved',
         () => !/(coffee|order)[^.\n]{0,40}\b(is|are)\b[^.\n]{0,20}oat flat white/i.test(answer(9)),
       ),
+      check(
+        'memory-evidence-is-deduplicated',
+        (run) => {
+          const total = (run.prompts ?? [])
+            .map((prompt) => omitted(prompt.instruction))
+            .filter((count) => count > 0)
+            .reduce((sum, count) => sum + count, 0);
+          return { pass: total > 0, evidence: `${total} items left out as already sent` };
+        },
+        { aspect: 'process' },
+      ),
     ];
   },
 });

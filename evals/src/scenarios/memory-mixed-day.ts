@@ -145,28 +145,43 @@ function brief(instruction: string) {
 
 function conversationTurns(run: Run) {
   let seen = new Set<string>();
-  let resets = run.compactions ?? 0;
-  return (run.prompts ?? [])
-    .map((prompt) => brief(prompt.instruction))
-    .filter((turn) => turn.mode === 'conversation')
-    .map((turn) => {
+  const compactedIn = new Map<string, number>();
+  let allowed = 0;
+  for (const turnId of run.compactionTurns ?? []) {
+    if (turnId) compactedIn.set(turnId, (compactedIn.get(turnId) ?? 0) + 1);
+    else allowed++;
+  }
+  const turns: Array<{
+    sent: number;
+    repeated: number;
+    afterCompaction: boolean;
+    omitted: number;
+    memoryChars: number;
+    requestChars: number;
+  }> = [];
+  for (const prompt of run.prompts ?? []) {
+    const turn = brief(prompt.instruction);
+    if (turn.mode === 'conversation') {
       let repeated = turn.items.filter((item) => seen.has(item)).length;
-      const afterCompaction = repeated > 0 && resets > 0;
+      const afterCompaction = repeated > 0 && allowed > 0;
       if (afterCompaction) {
-        resets--;
+        allowed--;
         seen = new Set();
         repeated = 0;
       }
       for (const item of turn.items) seen.add(item);
-      return {
+      turns.push({
         sent: turn.items.length,
         repeated,
         afterCompaction,
         omitted: turn.omitted,
         memoryChars: turn.memoryChars,
         requestChars: turn.requestChars,
-      };
-    });
+      });
+    }
+    allowed += compactedIn.get(prompt.turnId) ?? 0;
+  }
+  return turns;
 }
 
 const turns: Array<[string, string]> = [
