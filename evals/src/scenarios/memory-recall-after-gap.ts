@@ -89,11 +89,17 @@ export default scenario({
       check(
         'memory-evidence-is-deduplicated',
         (run) => {
+          const saved = (JSON.parse(run.memory) as { notes?: unknown[] }).notes?.length ?? 0;
           const total = (run.prompts ?? [])
             .map((prompt) => omitted(prompt.instruction))
             .filter((count) => count > 0)
             .reduce((sum, count) => sum + count, 0);
-          return { pass: total > 0, evidence: `${total} items left out as already sent` };
+          return {
+            pass: saved === 0 || total > 0,
+            evidence: saved
+              ? `${total} items left out as already sent`
+              : 'nothing was saved, so there was nothing to leave out',
+          };
         },
         { aspect: 'process' },
       ),

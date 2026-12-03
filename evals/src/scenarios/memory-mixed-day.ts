@@ -147,10 +147,8 @@ function conversationTurns(run: Run) {
   let seen = new Set<string>();
   const compactedIn = new Map<string, number>();
   let allowed = 0;
-  for (const turnId of run.compactionTurns ?? []) {
+  for (const turnId of run.compactionTurns ?? [])
     if (turnId) compactedIn.set(turnId, (compactedIn.get(turnId) ?? 0) + 1);
-    else allowed++;
-  }
   const turns: Array<{
     sent: number;
     repeated: number;
@@ -180,6 +178,7 @@ function conversationTurns(run: Run) {
       });
     }
     allowed += compactedIn.get(prompt.turnId) ?? 0;
+    compactedIn.delete(prompt.turnId);
   }
   return turns;
 }
