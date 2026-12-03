@@ -224,7 +224,7 @@ import {
   startThreadWorkers,
   stopSignal,
   stopThreadWorkers,
-  sweepExpiredTurns,
+  sweepTurns,
   withTurnLock,
   workOrigin,
   type TurnRef,
@@ -1176,13 +1176,13 @@ async function initializeApplication(
     clearBrowser: (id) => adapters.computer.clear(id),
     taskModels: {
       list: () => tasks.ownModels(),
-      title: (id) => tasks.modelTask(id),
+      title: (id, client) => tasks.modelTask(id, client),
       set: (client, id, model) => tasks.setModel(client ?? pool, id, model, 'agent'),
     },
-    modelProjection: async (scope, id, model) => {
+    modelProjection: async (scope, id, model, client) => {
       const models = adapters.models;
       if (!models) return null;
-      const usage = await ledger.workUsage();
+      const usage = await ledger.workUsage(client);
       const spent =
         scope === 'schedule'
           ? usage.schedules[id!]
@@ -1199,7 +1199,7 @@ async function initializeApplication(
           : scope === 'background'
             ? { kind: 'background' as const }
             : scope === 'task'
-              ? ((await tasks.workOf(id!)) ?? { kind: 'chat' as const })
+              ? ((await tasks.workOf(id!, client)) ?? { kind: 'chat' as const })
               : { kind: 'chat' as const };
       const target = models.priceOf(
         model === 'light'
@@ -1376,9 +1376,7 @@ async function initializeApplication(
     },
     sweep: async () => {
       await sweepArtifacts();
-      await sweepExpiredTurns({ desktop: desktopMode }).catch((error) =>
-        logFailure('turn_lease_sweep', error),
-      );
+      await sweepTurns({ desktop: desktopMode });
       await tasks.wakeDue().catch((error) => logFailure('task_wake', error));
     },
     minute: async () => {
@@ -3194,14 +3192,27 @@ async function initializeApplication(
           });
         }
         await integrations.assertOffered(ownerId, action, options.signal);
-        const prepare = () =>
-          hasWorkspaceFiles(args)
-            ? withTurnLock(turn.turnId, (client) =>
-                integrations.prepare(ownerId, action, args, turn, options.signal, true, client),
-              )
-            : isLocalFilesAction(action)
-              ? integrations.prepare(ownerId, action, args, turn, options.signal)
-              : integrations.prepare(ownerId, action, args);
+        const prepare = async () => {
+          if (hasWorkspaceFiles(args)) {
+            const ref = options.signal
+              ? { turnId: turn.turnId, signal: options.signal }
+              : turn.turnId;
+            await withTurnLock(ref, async () => {});
+            const result = await integrations.prepare(
+              ownerId,
+              action,
+              args,
+              turn,
+              options.signal,
+              true,
+            );
+            await withTurnLock(ref, async () => {});
+            return result;
+          }
+          return isLocalFilesAction(action)
+            ? integrations.prepare(ownerId, action, args, turn, options.signal)
+            : integrations.prepare(ownerId, action, args);
+        };
         const resolved =
           isLocalFilesAction(action) || action === 'CONNECTED_HTTP' ? await prepare() : undefined;
         const http =
@@ -3602,48 +3613,44 @@ async function initializeApplication(
       activeThread: (client) => lockThread(client),
       activity: activity.read,
       taskCommand: tasks.chatCommand,
-      commandReply: async (command, client, threadId) => {
+      commandReply: async (command) => {
         const now = new Date();
         if (command === 'usage') {
           const report = await ledger.report();
-          const file = threadId
-            ? await artifacts.storeArtifact(
-                usagePdf(report, now),
-                usageFileName(now),
-                'application/pdf',
-                threadId,
-                client,
-              )
-            : null;
-          return {
-            text: '',
-            presentation: {
-              kind: 'command',
-              command,
-              data: {
-                week: report.view.week,
-                month: report.view.month,
-                limit: report.view.limit,
-                timeZone: report.timeZone,
+          const pdf = usagePdf(report, now);
+          const name = usageFileName(now);
+          return async (client, threadId) => {
+            const file = threadId
+              ? await artifacts.storeArtifact(pdf, name, 'application/pdf', threadId, client)
+              : null;
+            return {
+              text: '',
+              presentation: {
+                kind: 'command',
+                command,
+                data: {
+                  week: report.view.week,
+                  month: report.view.month,
+                  limit: report.view.limit,
+                  timeZone: report.timeZone,
+                },
               },
-            },
-            attachments: file ? [file] : [],
+              attachments: file ? [file] : [],
+            };
           };
         }
         const view = await personal.memoryView();
-        const file = threadId
-          ? await artifacts.storeArtifact(
-              Buffer.from(memoryMarkdown(view, now)),
-              memoryFileName(now),
-              'text/markdown',
-              threadId,
-              client,
-            )
-          : null;
-        return {
-          text: '',
-          presentation: { kind: 'command', command: 'memory', data: view },
-          attachments: file ? [file] : [],
+        const markdown = Buffer.from(memoryMarkdown(view, now));
+        const name = memoryFileName(now);
+        return async (client, threadId) => {
+          const file = threadId
+            ? await artifacts.storeArtifact(markdown, name, 'text/markdown', threadId, client)
+            : null;
+          return {
+            text: '',
+            presentation: { kind: 'command', command: 'memory', data: view },
+            attachments: file ? [file] : [],
+          };
         };
       },
       refresh,

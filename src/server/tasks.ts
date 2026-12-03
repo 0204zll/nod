@@ -284,9 +284,9 @@ export function createTasks(options: {
     ).rows;
   }
 
-  async function modelTask(id: string) {
+  async function modelTask(id: string, connection: Pick<Pool, 'query'> = pool) {
     const task = (
-      await pool.query<{ title: string }>(
+      await connection.query<{ title: string }>(
         'SELECT title FROM tasks WHERE id=$1 AND owner_id=$2 AND session_id=id',
         [z.uuid().parse(id), ownerId],
       )
@@ -295,8 +295,8 @@ export function createTasks(options: {
     return task.title;
   }
 
-  async function workOf(id: string) {
-    const task = (await read(pool, { id, closed: true }))[0];
+  async function workOf(id: string, connection: Pick<Pool, 'query'> = pool) {
+    const task = (await read(connection, { id, closed: true }))[0];
     return task?.work ? { kind: task.work, schedule: task.scheduleModel ?? null } : undefined;
   }
 
@@ -564,15 +564,8 @@ export function createTasks(options: {
       if (current.proactive) {
         if (!request.key)
           throw failure('Use a stable source record and change as the key for this work.');
-        if (
-          (
-            await client.query('SELECT proactive_paused FROM preferences WHERE owner_id=$1', [
-              ownerId,
-            ])
-          ).rows[0]?.proactive_paused
-        )
-          throw failure('Private preparation is paused.');
-        const prefs = await preferences.get();
+        const prefs = await preferences.get(client);
+        if (prefs.proactivePaused) throw failure('Private preparation is paused.');
         if (isQuietTime(prefs)) startAfter = deliveryTime(prefs, Date.now()) ?? undefined;
         const existing = (
           await client.query<{ id: string }>(

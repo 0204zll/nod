@@ -123,16 +123,23 @@ export interface ScheduleDependencies {
     timeZone(): Promise<string | null>;
   };
   awakeMs?: () => number;
-  sessionCosts?(sessionIds: string[]): Promise<Record<string, number | null>>;
+  sessionCosts?(
+    sessionIds: string[],
+    client?: Pick<Pool, 'query'>,
+  ): Promise<Record<string, number | null>>;
   watchable?(connectionIds: string[], client?: PoolClient): Promise<boolean>;
   watchState?(connectionIds: string[]): Promise<string | null>;
   modelPaused?(model: ModelSelection | null): boolean;
   recentTurnUsage?(
     turnId?: string,
     projectAtApiRates?: boolean,
+    client?: Pick<Pool, 'query'>,
   ): Promise<Array<WorkUsage & { recordedUsd: number; work?: boolean }>>;
   validateModel?(choice: ModelSelection): ModelSelection;
-  sessionUsage?(sessionIds: string[]): Promise<Record<string, WorkUsage & { unpriced: boolean }>>;
+  sessionUsage?(
+    sessionIds: string[],
+    client?: Pick<Pool, 'query'>,
+  ): Promise<Record<string, WorkUsage & { unpriced: boolean }>>;
   workPricing?(own: ModelSelection | null): WorkPrice | undefined;
   phoneOffer?: {
     offer(): Promise<PhoneOffer | undefined>;
@@ -783,7 +790,7 @@ export function createSchedules(dependencies: ScheduleDependencies) {
     }
   }
 
-  async function history(raw: unknown = {}, includeCosts = true) {
+  async function history(raw: unknown = {}, includeCosts = true, shared?: Pick<Pool, 'query'>) {
     const input = historySchema.parse(raw);
     let cursor: z.infer<typeof cursorSchema> | null = null;
     if (input.cursor) {
@@ -795,8 +802,9 @@ export function createSchedules(dependencies: ScheduleDependencies) {
         throw invalid('This history cursor is invalid.');
       }
     }
+    const connection = shared ?? pool;
     const rows = (
-      await pool.query<RunRow>(
+      await connection.query<RunRow>(
         `SELECT r.id,r.schedule_id AS "scheduleId",r.title,r.turn_id AS "turnId",
            r.scheduled_for AS "scheduledFor",r.time_zone AS "timeZone",r.created_at AS "createdAt",
            u.status,u.error,r.observation,r.observed_at AS "observedAt",
@@ -831,10 +839,15 @@ export function createSchedules(dependencies: ScheduleDependencies) {
     const page = rows.slice(0, input.limit);
     const last = page.at(-1);
     const costs = includeCosts
-      ? await dependencies.sessionCosts?.(page.map((run) => run.turnId)).catch((cause) => {
-          logFailure('schedule_costs_unavailable', cause);
-          return undefined;
-        })
+      ? await dependencies
+          .sessionCosts?.(
+            page.map((run) => run.turnId),
+            connection,
+          )
+          .catch((cause) => {
+            logFailure('schedule_costs_unavailable', cause);
+            return undefined;
+          })
       : undefined;
     return {
       runs: page.map((row) => ({
@@ -898,12 +911,13 @@ export function createSchedules(dependencies: ScheduleDependencies) {
     return result;
   }
 
-  async function monthlyCosts(rows: ScheduleRow[], turnId?: string) {
+  async function monthlyCosts(rows: ScheduleRow[], turnId?: string, shared?: Pick<Pool, 'query'>) {
     const recurring = rows.filter((row) => row.kind === 'recurring' && row.enabled && row.cron);
     const monthly = new Map<string, number>();
     if (!recurring.length || !dependencies.sessionCosts) return monthly;
+    const connection = shared ?? pool;
     const runs = (
-      await pool.query<{ schedule_id: string; turn_id: string; latest: boolean }>(
+      await connection.query<{ schedule_id: string; turn_id: string; latest: boolean }>(
         `SELECT schedule_id,turn_id,latest FROM (
            SELECT r.schedule_id,r.turn_id,
              row_number() OVER (PARTITION BY r.schedule_id ORDER BY r.scheduled_for DESC,r.created_at DESC,r.id DESC) AS recent,
@@ -916,9 +930,9 @@ export function createSchedules(dependencies: ScheduleDependencies) {
     ).rows;
     const sessions = runs.map((run) => run.turn_id);
     const usage = dependencies.workPricing
-      ? await dependencies.sessionUsage?.(sessions)
+      ? await dependencies.sessionUsage?.(sessions, connection)
       : undefined;
-    const costs = usage ? {} : await dependencies.sessionCosts(sessions);
+    const costs = usage ? {} : await dependencies.sessionCosts(sessions, connection);
     const forecast = (
       spent: WorkUsage | undefined,
       recorded: number | null | undefined,
@@ -946,7 +960,8 @@ export function createSchedules(dependencies: ScheduleDependencies) {
     let fallback: Promise<Array<WorkUsage & { recordedUsd: number; work?: boolean }>> | undefined;
     const recentTurnMedian = async (target: WorkPrice | undefined) => {
       const recent = await (fallback ??=
-        dependencies.recentTurnUsage?.(turnId, target !== undefined) ?? Promise.resolve([]));
+        dependencies.recentTurnUsage?.(turnId, target !== undefined, connection) ??
+        Promise.resolve([]));
       const priced = recent.flatMap((sample) => {
         const cost = forecast(sample, sample.recordedUsd, target);
         return hasPrice(cost) ? [{ cost, work: sample.work }] : [];
@@ -1003,7 +1018,9 @@ export function createSchedules(dependencies: ScheduleDependencies) {
     row: ScheduleRow,
     monthly?: Map<string, number>,
     turnId?: string,
+    shared?: Pick<Pool, 'query'>,
   ): Promise<Schedule> {
+    const connection = shared ?? pool;
     return {
       id: row.id,
       title: row.title,
@@ -1015,12 +1032,12 @@ export function createSchedules(dependencies: ScheduleDependencies) {
       enabled: row.enabled,
       revision: row.revision,
       nextRun: row.nextRun?.toISOString() ?? null,
-      lastRun: (await history({ limit: 1, scheduleId: row.id }, false)).runs[0] ?? null,
-      activeRun: await activeRun(pool, row.id),
+      lastRun: (await history({ limit: 1, scheduleId: row.id }, false, connection)).runs[0] ?? null,
+      activeRun: await activeRun(connection, row.id),
       baselineObservation: row.baselineObservation,
       watch: row.watch,
       model: row.model,
-      monthlyUsd: (monthly ?? (await monthlyCosts([row], turnId))).get(row.id) ?? null,
+      monthlyUsd: (monthly ?? (await monthlyCosts([row], turnId, connection))).get(row.id) ?? null,
     };
   }
 
@@ -1296,7 +1313,7 @@ export function createSchedules(dependencies: ScheduleDependencies) {
       return { row: await enqueue(client, saved, nextOccurrence(saved)), existing: false };
     }, shared);
     const { row, existing } = created;
-    if (existing) return { ...(await value(row)), existing };
+    if (existing) return { ...(await value(row, undefined, undefined, shared)), existing };
     afterCommit(shared ?? pool, () => {
       refresh();
       dependencies.analytics?.({
@@ -1308,7 +1325,7 @@ export function createSchedules(dependencies: ScheduleDependencies) {
         },
       });
     });
-    return value(row, undefined, provenance?.turnId);
+    return value(row, undefined, provenance?.turnId, shared);
   }
 
   async function answersFirstBrief(client: PoolClient, instructions: OwnerInstructions | null) {
@@ -1447,7 +1464,7 @@ export function createSchedules(dependencies: ScheduleDependencies) {
         },
       });
     });
-    return value(row, undefined, provenance?.turnId);
+    return value(row, undefined, provenance?.turnId, shared);
   }
 
   async function setModel(
@@ -1467,7 +1484,7 @@ export function createSchedules(dependencies: ScheduleDependencies) {
       return Boolean(rowCount);
     }, shared);
     if (changed) modelChanged(shared ?? pool, actor, choice);
-    return value(await read(id, shared));
+    return value(await read(id, shared), undefined, undefined, shared);
   }
 
   function modelChanged(client: object, actor: 'owner' | 'agent', choice: ModelSelection | null) {
@@ -1561,7 +1578,8 @@ export function createSchedules(dependencies: ScheduleDependencies) {
     initialize,
     scheduleCache,
     list,
-    get: async (id: string) => value(await read(id)),
+    get: async (id: string, shared?: PoolClient) =>
+      value(await read(id, shared), undefined, undefined, shared),
     create,
     update,
     setModel,

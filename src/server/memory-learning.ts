@@ -155,7 +155,8 @@ export function createMemoryLearning(options: {
   async function remember(
     raw: unknown,
     sourceMessageId: string | null,
-    commit: <T>(write: () => Promise<T>) => Promise<T> = (write) => write(),
+    commit: <T>(write: (client?: import('pg').PoolClient) => Promise<T>) => Promise<T> = (write) =>
+      write(),
     signal?: AbortSignal,
   ) {
     signal?.throwIfAborted();
@@ -220,20 +221,23 @@ export function createMemoryLearning(options: {
     signal?.throwIfAborted();
     if (!reply.success)
       throw new Error('The memory model gave no usable answer. Nothing was saved.');
-    const changes = await commit(() =>
-      options.memory.edit((fresh) => {
-        if (fresh.generation !== tree.generation)
-          throw new Error('Memory changed while this note was being prepared. Save it again.');
-        const { applied, rejected } = applyOps(
-          fresh,
-          reply.data.ops,
-          ordered,
-          new Date().toISOString(),
-          'stated',
-        );
-        if (rejected.length) throw new Error(`Nothing was saved. ${notSaved(rejected)}`);
-        return applied;
-      }),
+    const changes = await commit((client) =>
+      options.memory.edit(
+        (fresh) => {
+          if (fresh.generation !== tree.generation)
+            throw new Error('Memory changed while this note was being prepared. Save it again.');
+          const { applied, rejected } = applyOps(
+            fresh,
+            reply.data.ops,
+            ordered,
+            new Date().toISOString(),
+            'stated',
+          );
+          if (rejected.length) throw new Error(`Nothing was saved. ${notSaved(rejected)}`);
+          return applied;
+        },
+        { client },
+      ),
     );
     report(changes, 'agent');
     return {

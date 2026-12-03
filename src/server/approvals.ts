@@ -94,8 +94,10 @@ const deliveredSql = (message: string, owner: string, channel: string) =>
   `EXISTS (SELECT 1 FROM channel_outbox o JOIN channel_inbox ci ON ci.source_id=o.source_id
     WHERE o.message_id=${message} AND o.state='sent' AND ci.owner_id=${owner} AND ci.channel=${channel})`;
 
-async function channelsReady() {
-  return Boolean((await pool.query("SELECT to_regclass('channel_outbox') AS name")).rows[0]?.name);
+async function channelsReady(connection: Pick<PoolClient, 'query'> = pool) {
+  return Boolean(
+    (await connection.query("SELECT to_regclass('channel_outbox') AS name")).rows[0]?.name,
+  );
 }
 
 function chatConfirmationSql(match: string, delivered = false) {
@@ -922,7 +924,7 @@ export async function createApprovals(
       await client.query(
         `${chatConfirmationSql(
           input.clicked ? 'a.id=$1 AND a.confirmation_message_id=$5' : 'a.id=$1',
-          await channelsReady(),
+          await channelsReady(client),
         )} FOR UPDATE OF a`,
         [
           input.answer.approvalId,

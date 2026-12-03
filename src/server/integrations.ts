@@ -1899,8 +1899,11 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
     signal?.throwIfAborted();
     if (isLocalFilesAction(action)) {
       if (!options.localFiles) throw new IntegrationError('Local files are unavailable.', 503);
-      if (turn) await options.localFiles.assertStartedByOwner(turn);
-      const prepared = (await options.localFiles.prepare(action, args)) as Record<string, unknown>;
+      if (turn) await options.localFiles.assertStartedByOwner(turn, client);
+      const prepared = (await options.localFiles.prepare(action, args, client)) as Record<
+        string,
+        unknown
+      >;
       if (!hasWorkspaceFiles(prepared) || (!turn && !pin && pinnedWorkspaceFiles(prepared)))
         return prepared;
       return (await pinWorkspaceFiles(prepared, (input) =>

@@ -5226,9 +5226,27 @@ test(
             const followUpMessages = await assistantMessages(followUp.turnId);
             assert.equal(followUpMessages.length, 3);
             assert.equal(followUpMessages[2].reply_to_message_id, followUpMessages[0].id);
+            const readsOutsideTurnLock: boolean[] = [];
             dependencies.readArtifact = async (workspace, path) => {
               assert.equal(workspace, threadId);
               assert.equal(path, 'spoken-update.txt');
+              const probe = await admin.connect();
+              try {
+                await probe.query('BEGIN');
+                readsOutsideTurnLock.push(
+                  await probe
+                    .query(
+                      `SELECT id FROM ${schema}.turns WHERE status='running' FOR NO KEY UPDATE NOWAIT`,
+                    )
+                    .then(
+                      (result) => result.rowCount! > 0,
+                      () => false,
+                    ),
+                );
+                await probe.query('ROLLBACK');
+              } finally {
+                probe.release();
+              }
               return readFile(join(root, 'workspaces', workspace, path));
             };
             for (const mode of ['voice', 'always'] as const) {
@@ -5257,6 +5275,8 @@ test(
                 Buffer.from('Synthetic generated audio'),
               );
             }
+            assert.ok(readsOutsideTurnLock.length >= 2);
+            assert.ok(readsOutsideTurnLock.every(Boolean));
             synthesisError = new Error('Synthetic unavailable voice');
             const failure = await thread.submitUserMessage('audio-failure-fixture');
             await waitFor(settled(failure.turnId));
@@ -5287,6 +5307,36 @@ test(
           }
         },
       );
+      await t.test('a queued turn with no drain job runs after the queued-turn sweep', async () => {
+        const stranded = randomUUID();
+        const active = await thread.activeThread();
+        await db.pool.query(
+          `DELETE FROM ${bossSchema}.job WHERE name='thread-drain' AND data->>'threadId'=$1`,
+          [active.id],
+        );
+        await db.pool.query(
+          "INSERT INTO turns(id,owner_id,thread_id,session_id,source,prompt,status) VALUES($1,$2,$3,$3,'user','audio-text-fixture','queued')",
+          [stranded, ownerId, active.id],
+        );
+        await delay(50);
+        assert.equal(await turnStatus(stranded), 'queued');
+        assert.equal(
+          (
+            await db.pool.query(
+              `SELECT 1 FROM ${bossSchema}.job WHERE name='thread-drain' AND data->>'threadId'=$1`,
+              [active.id],
+            )
+          ).rowCount,
+          0,
+        );
+        await createTriage({
+          signal: async () => {},
+          due: async () => {},
+          sweep: () => thread.sweepTurns(),
+        }).heartbeat();
+        await waitFor(settled(stranded));
+        assert.equal(await turnStatus(stranded), 'succeeded');
+      });
 
       await t.test(
         'Auto leaves spoken delivery to the agent while preserving conversation, ownership and stop',

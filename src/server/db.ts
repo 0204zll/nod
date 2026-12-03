@@ -4,7 +4,7 @@ import { databaseUrl, ownerId } from './config.ts';
 import { locksTable } from './locks.ts';
 import { transaction } from './transaction.ts';
 
-function poolSize(value: string | undefined, fallback: number) {
+export function poolSize(value: string | undefined, fallback: number) {
   const size = value === undefined ? fallback : Number(value);
   if (!Number.isSafeInteger(size) || size < 1)
     throw new Error('The database pool size must be a positive whole number.');
