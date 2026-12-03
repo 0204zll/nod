@@ -228,6 +228,7 @@ export const analyticsEvent = z.discriminatedUnion('event', [
             'failed',
             'cancelled',
             'interrupted',
+            'retried',
             'skipped',
           ]),
           duration_ms: duration,
@@ -242,6 +243,7 @@ export const analyticsEvent = z.discriminatedUnion('event', [
               'failed',
               'cancelled',
               'interrupted',
+              'retried',
               'skipped',
             ])
             .optional(),
