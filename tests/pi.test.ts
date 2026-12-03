@@ -28,6 +28,7 @@ import {
   type AssistantMessage,
 } from '@earendil-works/pi-ai';
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux';
+import { applyOpenRouterReportedCost } from '@earendil-works/pi-ai/utils/openrouter-cost';
 import {
   appConfirmation,
   ContextLimitError,
@@ -12522,6 +12523,33 @@ test('failed model requests keep unknown costs and remain separate from their re
     assert.equal(cached.cacheWriteTokens, 8);
     assert.equal(cached.cacheWrite1hTokens, expected);
   }
+  const billed = {
+    ...succeeded,
+    provider: 'openrouter',
+    model: 'fixture-routed',
+    usage: {
+      ...succeeded.usage,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+  };
+  calculateCost(
+    {
+      provider: 'openrouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 0 },
+    } as never,
+    billed.usage,
+  );
+  applyOpenRouterReportedCost(billed.usage, { cost: 0.00041, is_byok: false, cost_details: null });
+  assert.equal(observe(billed)?.costUsd, 0.00041);
+  assert.equal(
+    observe({
+      ...billed,
+      model: 'fixture-unbilled',
+      usage: { ...billed.usage, cost: { ...billed.usage.cost, totalFromProvider: false } },
+    })?.costUsd,
+    null,
+  );
   const reports: Array<Partial<ProviderUsageEvent>> = [];
   let calls = 0;
   const runtime = {
