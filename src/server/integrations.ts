@@ -506,6 +506,10 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
     );
   }
 
+  const featuredOrder = new Map<string, number>(
+    integrationServiceIds.map((slug, index) => [slug, index]),
+  );
+
   async function providerCatalog() {
     if (!provider.configured) return new Map<string, IntegrationServiceInfo>();
     let entries: IntegrationServiceInfo[];
@@ -544,11 +548,9 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
       for (const slug of directApps.keys()) services.set(slug, serviceInfo(slug));
     return [...services.values()]
       .sort((left, right) => {
-        const featured = (slug: string) => {
-          const index = (integrationServiceIds as readonly string[]).indexOf(slug);
-          return index < 0 ? integrationServiceIds.length : index;
-        };
-        return featured(left.slug) - featured(right.slug) || left.name.localeCompare(right.name);
+        const leftRank = featuredOrder.get(left.slug) ?? integrationServiceIds.length;
+        const rightRank = featuredOrder.get(right.slug) ?? integrationServiceIds.length;
+        return leftRank - rightRank || left.name.localeCompare(right.name);
       })
       .map((service) => ({
         ...serviceInfo(service.slug),

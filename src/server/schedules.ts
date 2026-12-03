@@ -263,6 +263,7 @@ export function createSchedules(dependencies: ScheduleDependencies) {
   const now = dependencies.now ?? (() => new Date());
   const awake = dependencies.awakeMs ?? awakeMs;
   let workerStarted = false;
+  const runsPerMonthCache = new Map<string, number | null>();
 
   const transaction = <T>(operation: (client: PoolClient) => Promise<T>, shared?: PoolClient) =>
     shared ? operation(shared) : inTransaction(operation, pool);
@@ -746,6 +747,7 @@ export function createSchedules(dependencies: ScheduleDependencies) {
         ADD COLUMN IF NOT EXISTS observation jsonb, ADD COLUMN IF NOT EXISTS observed_at timestamptz;
       CREATE INDEX IF NOT EXISTS schedule_runs_owner_time ON schedule_runs(owner_id,created_at DESC,id DESC);
       CREATE INDEX IF NOT EXISTS schedule_runs_schedule ON schedule_runs(owner_id,schedule_id,created_at DESC,id DESC);
+      CREATE INDEX IF NOT EXISTS schedule_runs_schedule_scheduled ON schedule_runs(owner_id,schedule_id,scheduled_for DESC,created_at DESC,id DESC);
       CREATE INDEX IF NOT EXISTS schedule_runs_turn ON schedule_runs(owner_id,turn_id);
     `);
     if (fresh)
@@ -976,7 +978,10 @@ export function createSchedules(dependencies: ScheduleDependencies) {
     };
     const from = now();
     const month = 30 * 86_400_000;
+    const dayBucket = Math.floor(from.getTime() / 86_400_000);
     const runsPerMonth = (row: ScheduleRow) => {
+      const cacheKey = `${row.cron!}\0${row.timeZone}\0${dayBucket}`;
+      if (runsPerMonthCache.has(cacheKey)) return runsPerMonthCache.get(cacheKey)!;
       const times: number[] = [];
       try {
         while (
@@ -992,9 +997,16 @@ export function createSchedules(dependencies: ScheduleDependencies) {
           times.push(...page.map((date) => date.getTime()));
         }
       } catch {
-        if (times.length < 2) return null;
+        if (times.length < 2) {
+          runsPerMonthCache.set(cacheKey, null);
+          return null;
+        }
       }
-      return times.length < 2 ? null : ((times.length - 1) * month) / (times.at(-1)! - times[0]!);
+      const rate =
+        times.length < 2 ? null : ((times.length - 1) * month) / (times.at(-1)! - times[0]!);
+      if (runsPerMonthCache.size > 512) runsPerMonthCache.clear();
+      runsPerMonthCache.set(cacheKey, rate);
+      return rate;
     };
     for (const row of recurring) {
       const target = dependencies.workPricing?.(row.model);
@@ -1041,7 +1053,66 @@ export function createSchedules(dependencies: ScheduleDependencies) {
     };
   }
 
-  async function list(page = false) {
+  async function latestRunsBySchedule(scheduleIds: string[]) {
+    const map = new Map<string, ScheduleRun>();
+    if (!scheduleIds.length) return map;
+    const rows = (
+      await pool.query<RunRow>(
+        `SELECT DISTINCT ON (r.schedule_id)
+           r.id,r.schedule_id AS "scheduleId",r.title,r.turn_id AS "turnId",
+           r.scheduled_for AS "scheduledFor",r.time_zone AS "timeZone",r.created_at AS "createdAt",
+           u.status,u.error,r.observation,r.observed_at AS "observedAt",
+           m.id AS "messageId",m.text AS "messageText",files.id AS "attachmentMessageId",
+           to_char(r.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"
+         FROM (
+           SELECT DISTINCT ON (schedule_id) *
+           FROM schedule_runs
+           WHERE owner_id=$1 AND schedule_id=ANY($2::uuid[])
+           ORDER BY schedule_id,created_at DESC,id DESC
+         ) r ${runTurn}
+         LEFT JOIN LATERAL (
+           SELECT m.id,left(m.text,4000) AS text FROM messages m
+           WHERE m.turn_id=u.id AND m.owner_id=u.owner_id AND m.role='assistant'
+             AND m.hidden_at IS NULL AND ${activeThreadSql('m')}
+           ORDER BY (m.text<>'') DESC,m.created_at DESC,m.id DESC LIMIT 1
+         ) m ON true
+         LEFT JOIN LATERAL (
+           SELECT m.id FROM messages m
+           WHERE m.turn_id=u.id AND m.owner_id=u.owner_id AND m.role='assistant'
+             AND m.hidden_at IS NULL AND ${activeThreadSql('m')}
+             AND jsonb_array_length(m.attachments)>0
+           ORDER BY m.created_at DESC,m.id DESC LIMIT 1
+         ) files ON true
+         ORDER BY r.schedule_id`,
+        [ownerId, scheduleIds],
+      )
+    ).rows;
+    for (const row of rows) map.set(row.scheduleId, runValue(row));
+    return map;
+  }
+
+  async function activeRunsBySchedule(scheduleIds: string[]) {
+    const map = new Map<string, NonNullable<Schedule['activeRun']>>();
+    if (!scheduleIds.length) return map;
+    const { rows } = await pool.query<NonNullable<Schedule['activeRun']> & { scheduleId: string }>(
+      `SELECT DISTINCT ON (r.schedule_id)
+         r.schedule_id AS "scheduleId",r.id AS "runId",u.id AS "turnId",u.status,
+         (SELECT m.id FROM messages m WHERE u.status='waiting'
+           AND m.owner_id=u.owner_id AND m.thread_id=u.thread_id AND m.turn_id=u.id
+           AND m.role='assistant' AND m.text<>'' AND m.hidden_at IS NULL AND ${activeThreadSql('m')}
+           ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS "questionMessageId"
+       FROM schedule_runs r
+       JOIN turns u ON u.owner_id=r.owner_id AND u.session_id=r.turn_id
+       WHERE r.owner_id=$1 AND r.schedule_id=ANY($2::uuid[]) AND (u.status IN ('queued','running')
+         OR (${waitingTurnSql('u')}))
+       ORDER BY r.schedule_id,(u.status='running') DESC,(u.status='queued') DESC,u.created_at DESC,u.id DESC`,
+      [ownerId, scheduleIds],
+    );
+    for (const { scheduleId, ...run } of rows) map.set(scheduleId, run);
+    return map;
+  }
+
+  async function list(page = false): Promise<Schedule[]> {
     const rows = (
       await pool.query<ScheduleRow>(
         `SELECT ${columns} FROM schedules
@@ -1050,8 +1121,31 @@ export function createSchedules(dependencies: ScheduleDependencies) {
         [ownerId, page],
       )
     ).rows;
-    const monthly = await monthlyCosts(rows);
-    return Promise.all(rows.map((row) => value(row, monthly)));
+    if (!rows.length) return [];
+    const ids = rows.map((row) => row.id);
+    const [monthly, lastRuns, activeRuns] = await Promise.all([
+      monthlyCosts(rows),
+      latestRunsBySchedule(ids),
+      activeRunsBySchedule(ids),
+    ]);
+    return rows.map((row) => ({
+      id: row.id,
+      title: row.title,
+      prompt: row.prompt,
+      kind: row.kind,
+      cron: row.cron,
+      runAt: row.runAt?.toISOString() ?? null,
+      timeZone: row.timeZone,
+      enabled: row.enabled,
+      revision: row.revision,
+      nextRun: row.nextRun?.toISOString() ?? null,
+      lastRun: lastRuns.get(row.id) ?? null,
+      activeRun: activeRuns.get(row.id) ?? null,
+      baselineObservation: row.baselineObservation,
+      watch: row.watch,
+      model: row.model,
+      monthlyUsd: monthly.get(row.id) ?? null,
+    }));
   }
 
   async function validateWatch(watch: string[] | null | undefined, client?: PoolClient) {

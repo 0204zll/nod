@@ -330,6 +330,7 @@ export function createLedger({
     ALTER TABLE app_actions ADD COLUMN IF NOT EXISTS refs text[];
     CREATE INDEX IF NOT EXISTS app_actions_owner_time ON app_actions(owner_id,created_at);
     CREATE INDEX IF NOT EXISTS app_actions_turn ON app_actions(turn_id);
+    CREATE INDEX IF NOT EXISTS app_actions_refs ON app_actions USING gin (refs);
     CREATE TABLE IF NOT EXISTS spending_limits (
       owner_id text PRIMARY KEY, monthly_usd double precision CHECK (monthly_usd > 0)
     );
@@ -1267,27 +1268,33 @@ export function createLedger({
   }
 
   async function read(): Promise<TrustView> {
-    const [summary, daily, background, page, current] = await Promise.all([
+    const [summary, daily, background, page, current, preparation] = await Promise.all([
       pool.query(
-        `SELECT
+        `WITH usage_window AS (
+           SELECT
+             COALESCE(sum(cost_usd) FILTER (WHERE created_at>now()-interval '7 days'),0)::float8 AS week,
+             COALESCE(sum((details->>'estimateUsd')::float8) FILTER (WHERE ${planUsage} AND created_at>now()-interval '7 days'),0)::float8 AS week_plan,
+             COALESCE(sum((details->>'estimateUsd')::float8) FILTER (WHERE ${planUsage} AND created_at>=${monthStart}),0)::float8 AS month_plan,
+             COALESCE(bool_or(${unpricedUsage()} AND created_at>=${monthStart}),false) AS unpriced,
+             COALESCE(bool_or(cost_usd IS NULL AND details ? 'estimateUsd' AND created_at>=${monthStart}),false) AS plan_usage
+           FROM model_usage
+           WHERE owner_id=$1 AND created_at>=LEAST(${monthStart},now()-interval '7 days')
+         )
+         SELECT
            (SELECT count(*) FROM turn_events e JOIN turns u ON u.id=e.turn_id
              WHERE u.owner_id=$1 AND e.type='tool_complete' AND e.created_at>now()-interval '7 days')::int AS things,
            (SELECT count(*) FROM app_actions WHERE owner_id=$1
              AND created_at>now()-interval '7 days')::int AS actions,
-           (SELECT COALESCE(sum(cost_usd),0) FROM model_usage WHERE owner_id=$1
-             AND created_at>now()-interval '7 days')::float8 AS week,
-           (SELECT COALESCE(sum((details->>'estimateUsd')::float8),0) FROM model_usage WHERE owner_id=$1
-             AND ${planUsage} AND created_at>now()-interval '7 days')::float8 AS week_plan,
-           (SELECT COALESCE(sum((details->>'estimateUsd')::float8),0) FROM model_usage WHERE owner_id=$1
-             AND ${planUsage} AND created_at>=${monthStart})::float8 AS month_plan,
-           EXISTS(SELECT 1 FROM model_usage WHERE owner_id=$1 AND ${unpricedUsage()}
-             AND created_at>=${monthStart}) AS unpriced,
-           EXISTS(SELECT 1 FROM model_usage WHERE owner_id=$1 AND cost_usd IS NULL AND details ? 'estimateUsd'
-             AND created_at>=${monthStart}) AS plan_usage,
+           usage_window.week,
+           usage_window.week_plan,
+           usage_window.month_plan,
+           usage_window.unpriced,
+           usage_window.plan_usage,
            ${monthStart} AS start,
            extract(day FROM date_trunc('month', now() AT TIME ZONE ${zone}) + interval '1 month - 1 day')::int AS days,
            extract(day FROM now() AT TIME ZONE ${zone})::int AS today,
-           extract(epoch FROM now()-${monthStart})::float8/86400 AS elapsed`,
+           extract(epoch FROM now()-${monthStart})::float8/86400 AS elapsed
+         FROM usage_window`,
         [ownerId],
       ),
       pool.query(
@@ -1317,6 +1324,7 @@ export function createLedger({
       ),
       entries(),
       limits(),
+      preparationLimit(),
     ]);
     const row = summary.rows[0];
     const elapsed = Math.min(row.days, Math.max(row.elapsed, 0));
@@ -1359,7 +1367,7 @@ export function createLedger({
         outside: [...outside].map(([kind, costUsd]) => ({ kind, costUsd })),
       },
       ...current,
-      preparation: await preparationLimit(),
+      preparation,
       ...page,
     };
   }
