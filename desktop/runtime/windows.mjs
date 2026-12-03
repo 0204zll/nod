@@ -18,8 +18,7 @@ import { basename, isAbsolute, join, resolve } from 'node:path';
 import { Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createGunzip } from 'node:zlib';
-import { assetHash, resumableDownload, timeLeft } from './assets.mjs';
-import { execute, finishRuntime } from './index.mjs';
+import { assetHash, execute, resumableDownload, timeLeft } from './assets.mjs';
 import { startupWslCode } from '../../src/shared/startup-feedback-facts.mjs';
 
 const holders = new Map();
@@ -565,7 +564,9 @@ async function prepareWindows(options, onComputerStart, progress) {
   };
   await mkdir(dockerEnvironment.TEMP, { recursive: true });
   await mkdir(dockerEnvironment.DOCKER_CONFIG, { recursive: true });
-  return finishRuntime({
+  if (typeof options.finishRuntime !== 'function')
+    throw new Error('Nod runtime finisher is unavailable.');
+  return options.finishRuntime({
     dataRoot,
     resourcesPath,
     assets,
