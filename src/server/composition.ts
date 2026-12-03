@@ -3508,8 +3508,7 @@ async function initializeApplication(
     updatesEmail: onboardingProfile.available,
     usageContext: async () => {
       const count = async (sql: string) =>
-        (await pool.query<{ n: number }>(sql, [ownerId]).catch(() => ({ rows: [{ n: 0 }] })))
-          .rows[0]?.n ?? 0;
+        (await pool.query<{ n: number }>(sql, [ownerId])).rows[0]?.n ?? 0;
       const [connectedApps, schedules, completedTasks, connectedChannels] = await Promise.all([
         count(
           'SELECT count(DISTINCT slug)::int AS n FROM app_connections WHERE owner_id=$1 AND account_id IS NOT NULL AND NOT revoked AND account_active',

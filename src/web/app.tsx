@@ -207,6 +207,7 @@ function Workspace({
       {!settingsPage(path) && (
         <Sidebar
           path={path}
+          collapsed={collapsed}
           unreadCount={unread.count}
           unreadPending={unread.pending}
           presence={

@@ -15,6 +15,7 @@ import {
 
 export function Sidebar({
   path,
+  collapsed = false,
   unreadCount = 0,
   unreadPending = false,
   presence,
@@ -24,6 +25,7 @@ export function Sidebar({
   actionsRef,
 }: {
   path: string;
+  collapsed?: boolean;
   unreadCount?: number;
   unreadPending?: boolean;
   presence?: 'working' | 'waiting';
@@ -406,6 +408,7 @@ export function Sidebar({
         {account && (
           <>
             <SidebarTeamBots
+              collapsed={collapsed}
               notified={account.teamBotsNotified}
               dismissed={account.teamBotsDismissed}
               onNotify={account.onTeamBotsNotify}

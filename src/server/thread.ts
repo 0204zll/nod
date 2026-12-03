@@ -345,7 +345,7 @@ export interface ThreadDependencies {
     sourcePrompt?: string,
   ) => Promise<unknown>;
   taskContext?: (turn: TurnRef) => Promise<RuntimeContext['taskContext']>;
-  settleTask?: (turn: TurnRef, result: string) => Promise<void>;
+  settleTask?: (turn: TurnRef, result: string, finishMessageId?: string) => Promise<void>;
   taskLedger?: (threadId: string) => Promise<NonNullable<RuntimeContext['tasks']>>;
   startTurn?: (turn: TurnRef) => Promise<void>;
   runTurn: (context: RuntimeContext) => Promise<RuntimeResult>;
@@ -3071,12 +3071,21 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       throw new Error('Invalid turn result.');
     if (taskContext && result.status === 'succeeded' && result.result)
       await post(result.result, shared.splice(0));
-    if (taskContext && result.completed) await dependencies.settleTask?.(ref, result.completed);
+    const finishMessageId = replies.at(-1)?.id;
+    if (taskContext && result.completed)
+      await dependencies.settleTask?.(ref, result.completed, finishMessageId);
+    else if (taskContext && result.status === 'succeeded' && finishMessageId)
+      await dependencies.settleTask?.(ref, '', finishMessageId);
     const opened =
       !taskContext && result.status === 'succeeded'
         ? await dependencies.taskContext?.(ref)
         : undefined;
-    if (opened) await dependencies.settleTask?.(ref, replies.at(-1)?.text.trim() || opened.title);
+    if (opened)
+      await dependencies.settleTask?.(
+        ref,
+        replies.at(-1)?.text.trim() || opened.title,
+        finishMessageId,
+      );
     if (shared.length && (result.status === 'succeeded' || !result.message))
       await post('', shared.splice(0));
     const finalReply = result.spokenReply

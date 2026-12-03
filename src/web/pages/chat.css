@@ -1353,6 +1353,7 @@ button.message-work:is(:hover, :focus-visible) {
 .task-line-sep {
   margin-inline: 5px;
   color: var(--muted-foreground);
+  font-weight: 400;
 }
 .task-line-pop {
   position: absolute;

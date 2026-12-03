@@ -18,6 +18,7 @@ import { LiveLine } from './live-line';
 import { MessageText } from './message';
 
 const started = (task: Task) => task.status === 'queued' || task.status === 'working';
+const recentDoneMs = 24 * 60 * 60 * 1000;
 
 function progress(task: Task, finishing: boolean) {
   if (task.status === 'needs_you') return 'Needs you';
@@ -57,10 +58,12 @@ function focusMessage(messageId: string) {
 export function TaskLine({
   tasks,
   live,
+  clearedAt,
   card,
 }: {
   tasks: Task[];
   live: Activity[];
+  clearedAt?: string | null;
   card(task: Task, close: () => void, back?: () => void): ReactNode;
 }) {
   const running = new Set(live.flatMap((item) => (item.taskId ? [item.taskId] : [])));
@@ -74,9 +77,18 @@ export function TaskLine({
           running.has(task.id)),
     )
     .sort((a, b) => activeRank(a) - activeRank(b));
-  const done = tasks.filter(
-    (task) => task.status === 'done' && Boolean(task.finishMessageId ?? task.messageId),
+  const activeSet = new Set(active.map((task) => task.id));
+  const clearedMs = clearedAt ? Date.parse(clearedAt) : Number.NaN;
+  const cutoff = Math.max(
+    Date.now() - recentDoneMs,
+    Number.isFinite(clearedMs) ? clearedMs : Number.NEGATIVE_INFINITY,
   );
+  const done = tasks.filter((task) => {
+    if (task.status !== 'done' || activeSet.has(task.id)) return false;
+    if (!task.finishMessageId && !task.messageId) return false;
+    const closedMs = Date.parse(task.closedAt ?? task.updatedAt);
+    return Number.isFinite(closedMs) && closedMs >= cutoff;
+  });
   const tracked = [...active, ...done];
   const activeIds = active.map((task) => task.id).join(' ');
   const [view, setView] = useState<string | null>(null);
@@ -240,20 +252,20 @@ export function TaskLine({
                 {needs === 1 ? '1 task needs you' : `${needs} tasks need you`}
               </span>
               {failed > 0 && (
-                <>
+                <span className="task-line-failed">
                   <span className="task-line-sep" aria-hidden="true">
                     ·
                   </span>
-                  <span className="task-line-failed">{failed} failed</span>
-                </>
+                  {failed} failed
+                </span>
               )}
               {runningCount > 0 && (
-                <>
+                <span className="task-line-running">
                   <span className="task-line-sep" aria-hidden="true">
                     ·
                   </span>
-                  <span className="task-line-running">{runningCount} running</span>
-                </>
+                  {runningCount} running
+                </span>
               )}
             </>
           ) : failed > 0 ? (
@@ -262,12 +274,12 @@ export function TaskLine({
                 {failed === 1 ? '1 task failed' : `${failed} tasks failed`}
               </span>
               {runningCount > 0 && (
-                <>
+                <span className="task-line-running">
                   <span className="task-line-sep" aria-hidden="true">
                     ·
                   </span>
-                  <span className="task-line-running">{runningCount} running</span>
-                </>
+                  {runningCount} running
+                </span>
               )}
             </>
           ) : (
@@ -426,7 +438,7 @@ export function TaskStackCard({
       {task.status === 'failed' && (
         <div className="task-stack-failed" role="status">
           <CircleAlert size={15} aria-hidden="true" />
-          <span>{task.now || 'This task failed. Reply to try again, or stop it.'}</span>
+          <span>This task failed. Reply to try again, or stop it.</span>
         </div>
       )}
       {task.status === 'done' && task.result && (

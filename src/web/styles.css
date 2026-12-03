@@ -599,6 +599,14 @@ input[type='range']:disabled {
 .sidebar-collapsed .team-bots-rail {
   display: block;
 }
+@media (min-width: 641px) and (max-height: 760px) {
+  .team-bots-expanded {
+    display: none;
+  }
+  .team-bots-rail {
+    display: block;
+  }
+}
 .team-bots-rail-button {
   --team-bots-mark-bg: var(--surface);
   display: inline-flex;

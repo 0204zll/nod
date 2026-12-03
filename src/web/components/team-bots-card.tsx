@@ -124,11 +124,13 @@ export function TeamBotsCard({
 }
 
 export function SidebarTeamBots({
+  collapsed = false,
   notified,
   dismissed,
   onNotify,
   onDismiss,
 }: {
+  collapsed?: boolean;
   notified: boolean;
   dismissed: boolean;
   onNotify(): Promise<void>;
@@ -137,6 +139,9 @@ export function SidebarTeamBots({
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    setOpen(false);
+  }, [collapsed]);
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => {
@@ -147,11 +152,16 @@ export function SidebarTeamBots({
       setOpen(false);
       trigger.current?.focus();
     };
+    const resize = () => {
+      if (wrap.current && window.getComputedStyle(wrap.current).display === 'none') setOpen(false);
+    };
     document.addEventListener('pointerdown', outside);
     document.addEventListener('keydown', escape);
+    window.addEventListener('resize', resize);
     return () => {
       document.removeEventListener('pointerdown', outside);
       document.removeEventListener('keydown', escape);
+      window.removeEventListener('resize', resize);
     };
   }, [open]);
   if (dismissed) return null;
