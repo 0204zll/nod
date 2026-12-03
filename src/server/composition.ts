@@ -156,6 +156,7 @@ import { localArtifacts } from './artifacts.ts';
 import { memoryFileName, memoryMarkdown } from '../shared/memory-export.ts';
 import { createChannels } from './channels.ts';
 import { channelConnected, createPhoneOffer } from './phone-offer.ts';
+import { createSleepNotice } from './sleep-notice.ts';
 import { createChannelSettings, managedChannelEnvironment } from './channel-settings.ts';
 import { createChannelMedia } from './channel-media.ts';
 import { createChannelSessionStore } from './channel-session.ts';
@@ -302,6 +303,11 @@ export function modelEnvironment(
     throw new Error(
       'OPENAI_COMPATIBLE_BASE_URL must be a plain http or https address, such as http://localhost:11434/v1.',
     );
+  const bifrost = env.BIFROST_BASE_URL && endpointAddress(env.BIFROST_BASE_URL);
+  if (env.BIFROST_BASE_URL && !bifrost)
+    throw new Error(
+      'BIFROST_BASE_URL must be a plain http or https address, such as http://localhost:8080.',
+    );
   return {
     provider,
     model: env.LLM_MODEL || undefined,
@@ -339,6 +345,13 @@ export function modelEnvironment(
           type: 'endpoint',
           url: endpoint,
           ...(env.OPENAI_COMPATIBLE_API_KEY && { key: env.OPENAI_COMPATIBLE_API_KEY }),
+        },
+      }),
+      ...(bifrost && {
+        bifrost: {
+          type: 'endpoint',
+          url: bifrost,
+          ...(env.BIFROST_API_KEY && { key: env.BIFROST_API_KEY }),
         },
       }),
     },
@@ -1090,6 +1103,7 @@ async function initializeApplication(
     channels: async (client) => channels?.status(client),
     refresh,
   });
+  const sleepNotice = desktopMode ? createSleepNotice({ pool, ownerId, refresh }) : undefined;
   const communication = createCommunication({
     pool,
     ownerId,
@@ -1143,6 +1157,11 @@ async function initializeApplication(
     enqueueTurn,
     refresh,
     ownerChannel: (client) => channels?.ownerChannel(client) ?? Promise.resolve('web'),
+    firstBrief: {
+      connected: async () =>
+        (await integrations.connectedApps()).some(({ connectionId }) => Boolean(connectionId)),
+      timeZone: async () => (await getPreferences()).timeZone,
+    },
     phoneOffer,
     retireScheduleConfirmations: (client, id, waitForSend) => {
       if (!retireScheduleConfirmations) throw new Error('Approvals are not ready.');
@@ -1357,11 +1376,17 @@ async function initializeApplication(
     },
     sweep: async () => {
       await sweepArtifacts();
-      await sweepExpiredTurns().catch((error) => logFailure('turn_lease_sweep', error));
+      await sweepExpiredTurns({ desktop: desktopMode }).catch((error) =>
+        logFailure('turn_lease_sweep', error),
+      );
       await tasks.wakeDue().catch((error) => logFailure('task_wake', error));
     },
-    minute: () =>
-      onboardingSuggestions.offer().catch((error) => logFailure('onboarding_offer_failed', error)),
+    minute: async () => {
+      await personal.planFirstBrief().catch((error) => logFailure('first_brief_failed', error));
+      await onboardingSuggestions
+        .offer()
+        .catch((error) => logFailure('onboarding_offer_failed', error));
+    },
     due: () => proactivity.due(),
   });
   options.starting?.('apps');
@@ -2627,6 +2652,7 @@ async function initializeApplication(
       spendingLimit: ledger.reachedLimit,
       checkIn: ledger.checkIn,
       scheduleCache: personal.scheduleCache,
+      scheduleDefault: personal.scheduleDefault,
       skipTurn: async (sourceId) =>
         sourceId.startsWith('proactivity:') && !(await proactivity.canRun()),
       accountProfile,
@@ -3399,6 +3425,7 @@ async function initializeApplication(
     activity: activity.current,
     planningTasks: onboardingSuggestions.planning,
     phoneOffer: phoneOffer.pending,
+    sleepNotice: sleepNotice?.pending,
     computer,
     saveLogin: (login) => vault.saveLogin(login),
     configuration: () => {
@@ -3499,6 +3526,7 @@ async function initializeApplication(
   personal.registerRoutes(app);
   scheduleIdeas.registerRoutes(app);
   phoneOffer.registerRoutes(app);
+  sleepNotice?.registerRoutes(app);
   onboardingSuggestions.registerRoutes(app);
   onboardingProfile.registerRoutes(app);
   tasks.registerRoutes(app);
