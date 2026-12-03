@@ -34,9 +34,9 @@ import {
   type ImagePreview,
 } from './attachment-images';
 import { PreviewLoading, PreviewUnavailable } from './attachment-status';
-import PdfPreview from './attachment-pdf';
 
 const AttachmentData = lazy(() => import('./attachment-data'));
+const PdfPreview = lazy(() => import('./attachment-pdf'));
 import { FileActions, fileDrag, prepareFile } from './file-actions';
 import { apiResponse, errorMessage, responseError } from '../lib/api';
 import { Button } from './ui';
@@ -207,7 +207,12 @@ const ArtifactView = memo(function ArtifactView({
         <AudioPlayer item={item} onDuration={(seconds) => onDetail(duration(seconds))} />
       </div>
     );
-  if (kind === 'pdf') return <PdfPreview url={item.url} onDetail={onDetail} />;
+  if (kind === 'pdf')
+    return (
+      <Suspense fallback={<PreviewLoading />}>
+        <PdfPreview url={item.url} onDetail={onDetail} />
+      </Suspense>
+    );
   return (
     <Suspense fallback={<PreviewLoading />}>
       <AttachmentData item={item} kind={kind} mode={mode} stage={stage} onDetail={onDetail} />

@@ -90,10 +90,19 @@ export function createMemoryService(options: {
 }) {
   const storeFor = (client?: Pick<Pool, 'query'>) =>
     client && options.store.forClient ? options.store.forClient(client) : options.store;
+  let cached: { version: string; bytes: Uint8Array; tree: Tree } | undefined;
 
-  async function load(client?: Pick<Pool, 'query'>) {
+  async function load(client?: Pick<Pool, 'query'>, mutable = false) {
     const object = await storeFor(client).read(key, maxBytes);
-    return { tree: parse(object?.bytes), bytes: object?.bytes, version: object?.version ?? null };
+    if (!object) {
+      if (!client) cached = undefined;
+      return { tree: parse(undefined), bytes: undefined, version: null };
+    }
+    if (!client && !mutable && cached && cached.version === object.version)
+      return { tree: cached.tree, bytes: cached.bytes, version: cached.version };
+    const tree = parse(object.bytes);
+    if (!client && !mutable) cached = { version: object.version, bytes: object.bytes, tree };
+    return { tree, bytes: object.bytes, version: object.version };
   }
 
   async function edit<T>(
@@ -105,7 +114,7 @@ export function createMemoryService(options: {
   ): Promise<T> {
     const activeStore = storeFor(client);
     for (let attempt = 0; ; attempt++) {
-      const current = await load(client);
+      const current = await load(client, true);
       if (!current.tree.enabled && !allowDisabled) throw new Error('Memory is turned off.');
       const result = change(current.tree);
       const bytes = render(current.tree);
@@ -113,6 +122,7 @@ export function createMemoryService(options: {
         return result;
       try {
         await activeStore.write(key, bytes, { expectedVersion: current.version });
+        cached = undefined;
         return result;
       } catch (error) {
         if (!(error instanceof ObjectStoreConflict) || attempt === 2) throw error;

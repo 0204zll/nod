@@ -29,6 +29,7 @@ export const pool = createPool({
 });
 
 const cancellationQueues = new WeakMap<pg.Pool, Promise<void>>();
+const cancellationPools = new WeakMap<pg.Pool, pg.Pool>();
 
 export async function cancellationTransaction<T>(
   action: (client: pg.PoolClient) => Promise<T>,
@@ -42,17 +43,19 @@ export async function cancellationTransaction<T>(
   cancellationQueues.set(database, queued);
   await previous;
   try {
-    const control = createPool({
-      ...database.options,
-      password: database.options.password,
-      max: 1,
-      min: 0,
-    });
-    try {
-      return await transaction(action, control);
-    } finally {
-      await control.end();
+    let control = cancellationPools.get(database);
+    if (!control || control.ending || control.ended) {
+      control = createPool({
+        ...database.options,
+        password: database.options.password,
+        max: 1,
+        min: 0,
+        idleTimeoutMillis: 15_000,
+        allowExitOnIdle: true,
+      });
+      cancellationPools.set(database, control);
     }
+    return await transaction(action, control);
   } finally {
     resume();
     if (cancellationQueues.get(database) === queued) cancellationQueues.delete(database);
@@ -100,6 +103,9 @@ export async function initializeDatabase() {
     DROP TRIGGER IF EXISTS turns_session ON turns;
     CREATE TRIGGER turns_session BEFORE INSERT ON turns FOR EACH ROW EXECUTE FUNCTION turns_session();
     CREATE INDEX IF NOT EXISTS turns_session_queue ON turns(session_id,status);
+    CREATE INDEX IF NOT EXISTS turns_owner_session_time ON turns(owner_id,session_id,created_at DESC,id DESC);
+    CREATE INDEX IF NOT EXISTS turns_owner_thread_time ON turns(owner_id,thread_id,created_at DESC,id DESC);
+    CREATE INDEX IF NOT EXISTS turns_owner_parent ON turns(owner_id,parent_turn_id) WHERE parent_turn_id IS NOT NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS turns_owner_source ON turns(owner_id,source_id) WHERE source_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS turns_thread_queue ON turns(thread_id,status,created_at,id);
     CREATE INDEX IF NOT EXISTS turns_owner_time ON turns(owner_id,created_at,id);
