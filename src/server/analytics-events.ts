@@ -236,6 +236,7 @@ export const analyticsEvent = z.discriminatedUnion('event', [
           result: z
             .enum([
               'reply',
+              'task_started',
               'needs_owner',
               'no_reply',
               'failed',

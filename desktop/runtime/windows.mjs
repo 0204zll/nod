@@ -540,12 +540,7 @@ async function prepareWindows(options, onComputerStart, progress) {
     timeout: 900_000,
   });
   if (!holders.has(distribution)) {
-    const holder = spawn(wsl, [...guestArgs, '/usr/bin/sleep', 'infinity'], {
-      env: hostEnvironment,
-      stdio: 'ignore',
-      windowsHide: true,
-    });
-    holder.on('error', () => {});
+    const holder = spawnDistributionHolder(wsl, guestArgs, hostEnvironment);
     holder.on('exit', () => {
       if (holders.get(distribution) === holder) holders.delete(distribution);
     });
@@ -624,7 +619,9 @@ export async function stopWindowsRuntime(options) {
       ).catch(() => {});
       await execute(wsl, ['--terminate', distribution], { env, timeout: 90_000 });
     }
-    holders.get(distribution)?.kill();
+    const holder = holders.get(distribution);
+    holder?.stdin?.end();
+    holder?.kill();
     holders.delete(distribution);
   } catch (error) {
     if (error.code === 'ENOENT') return;
@@ -653,4 +650,16 @@ export async function removeWindowsComputer(dataRoot) {
       generatedComputerPath(saved.computerPath, distribution))
   )
     await rm(saved.computerPath, { recursive: true, force: true });
+}
+
+export function spawnDistributionHolder(wsl, guestArgs, env, spawnFn = spawn) {
+  const holder = spawnFn(wsl, [...guestArgs, '/bin/cat'], {
+    env,
+    stdio: ['pipe', 'ignore', 'ignore'],
+    windowsHide: true,
+  });
+  holder.on('error', () => {});
+  holder.stdin?.on('error', () => {});
+  holder.unref?.();
+  return holder;
 }

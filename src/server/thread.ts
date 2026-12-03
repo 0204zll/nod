@@ -34,8 +34,9 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { basename, join, posix } from 'node:path';
 import { PgBoss } from 'pg-boss';
 import type { Pool, PoolClient } from 'pg';
-import { cancellationTransaction, pool } from './db.ts';
+import { cancellationTransaction, pool, poolSize } from './db.ts';
 import { afterCommit, afterRollback, transaction } from './transaction.ts';
+import { fileBytes } from '../shared/files.ts';
 import {
   laterSupersedingTurnSql,
   turnChainSql,
@@ -108,7 +109,7 @@ const rasterTypes = new Set([
 export const boss = new PgBoss({
   connectionString: databaseUrl,
   schema: process.env.PGBOSS_SCHEMA || 'pgboss',
-  max: 10,
+  max: Math.min(10, Math.max(2, poolSize(process.env.DATABASE_POOL_MAX, 12))),
 });
 async function cardPictures(
   presentation: Presentation | undefined,
@@ -299,7 +300,12 @@ export interface ThreadDependencies {
     bytes: Uint8Array,
     signal?: AbortSignal,
   ) => Promise<void>;
-  readArtifact?: (threadId: string, path: string, maxBytes: number) => Promise<Uint8Array>;
+  readArtifact?: (
+    threadId: string,
+    path: string,
+    maxBytes: number,
+    purpose?: 'attachment' | 'publication',
+  ) => Promise<Uint8Array>;
   workspaceAvailable?: () => boolean;
   cardImage?: (url: string, signal: AbortSignal) => Promise<PreviewImage | null>;
   mapTile?: (
@@ -578,6 +584,30 @@ export async function insertBugReportDraft(
   });
 }
 
+export async function validatePresentationImages(
+  client: PoolClient,
+  ownerId: string,
+  threadId: string,
+  visual: Presentation,
+) {
+  const images = presentationImages(visual);
+  if (!images.length) return [];
+  const rows = (
+    await client.query(
+      'SELECT * FROM artifacts WHERE id=ANY($1::uuid[]) AND owner_id=$2 AND thread_id=$3',
+      [[...new Set(images.map((image) => image.artifactId.toLowerCase()))], ownerId, threadId],
+    )
+  ).rows;
+  const owned = new Map(rows.map((row) => [row.id, row]));
+  for (const image of images) {
+    const stored = owned.get(image.artifactId.toLowerCase());
+    if (!stored || !rasterTypes.has(stored.mime_type))
+      throw new Error('The presentation image is unavailable in this conversation.');
+    image.artifactId = stored.id;
+  }
+  return rows;
+}
+
 export async function insertAssistantMessage(
   client: PoolClient,
   turn: TurnRef,
@@ -607,35 +637,20 @@ export async function insertAssistantMessage(
   }
   if (!text.trim() && !attachments.length && !visual)
     throw new Error('A message needs text, an attachment or a presentation.');
-  const images = visual ? presentationImages(visual) : [];
-  if (images.length) {
-    const rows = (
-      await client.query(
-        'SELECT * FROM artifacts WHERE id=ANY($1::uuid[]) AND owner_id=$2 AND thread_id=$3',
-        [
-          [...new Set(images.map((image) => image.artifactId.toLowerCase()))],
-          ownerId,
-          turn.threadId,
-        ],
-      )
-    ).rows;
-    const owned = new Map(rows.map((row) => [row.id, row]));
-    for (const image of images) {
-      const stored = owned.get(image.artifactId.toLowerCase());
-      if (!stored || !rasterTypes.has(stored.mime_type))
-        throw new Error('The presentation image is unavailable in this conversation.');
-      image.artifactId = stored.id;
+  if (visual) {
+    const rows = await validatePresentationImages(client, ownerId, turn.threadId, visual);
+    if (rows.length) {
+      const attached = new Map(attachments.map((item) => [item.id, item]));
+      const sharedIds = new Set(presentationAttachments(visual).map((image) => image.artifactId));
+      for (const row of rows) {
+        if (!sharedIds.has(row.id)) continue;
+        attached.set(row.id, {
+          ...artifactView(row),
+          ...(attached.get(row.id)?.source ? { source: attached.get(row.id)!.source } : {}),
+        });
+      }
+      attachments = [...attached.values()];
     }
-    const attached = new Map(attachments.map((item) => [item.id, item]));
-    const sharedIds = new Set(presentationAttachments(visual!).map((image) => image.artifactId));
-    for (const row of rows) {
-      if (!sharedIds.has(row.id)) continue;
-      attached.set(row.id, {
-        ...artifactView(row),
-        ...(attached.get(row.id)?.source ? { source: attached.get(row.id)!.source } : {}),
-      });
-    }
-    attachments = [...attached.values()];
   }
   if (replyToMessageId === undefined) replyToMessageId = turn.taskMessageId ?? null;
   await assertReplyTarget(client, turn.threadId, replyToMessageId ?? undefined);
@@ -845,6 +860,7 @@ async function readAnswer(
     replyToMessageId: options.replyToMessageId,
     seenMessageId: options.seenMessageId,
     hasAttachments,
+    signal: arrival,
   });
 }
 
@@ -1954,6 +1970,35 @@ export async function sweepExpiredTurns({
   return swept;
 }
 
+export async function reconcileQueuedTurns() {
+  if (stopping) return;
+  const { rows } = await pool.query<{ thread_id: string }>(
+    `SELECT DISTINCT u.thread_id FROM turns u JOIN threads th ON th.id=u.thread_id
+     WHERE u.owner_id=$1 AND th.archived_at IS NULL AND u.status='queued'
+       AND (u.start_after IS NULL OR u.start_after<=now())
+       AND NOT EXISTS (
+         SELECT 1 FROM turns r WHERE r.owner_id=$1 AND r.thread_id=u.thread_id
+           AND r.session_id=u.session_id AND r.status='running'
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM turns d WHERE d.owner_id=$1 AND d.session_id=u.session_id
+           AND d.status='queued' AND d.start_after>now()
+       )`,
+    [ownerId],
+  );
+  for (const row of rows) await sendDrain(undefined, row.thread_id);
+}
+
+export async function sweepTurns({
+  present,
+  desktop,
+}: { present?: ThreadDependencies['present']; desktop?: boolean } = {}) {
+  await sweepExpiredTurns({ present, desktop }).catch((error) =>
+    logFailure('turn_lease_sweep', error),
+  );
+  await reconcileQueuedTurns().catch((error) => logFailure('thread_drain_failed', error));
+}
+
 async function takeQueuedMessages(turnId: string, sessionId: string, channel: string) {
   return transaction(async (client) => {
     const thread = await lockThread(client);
@@ -2395,6 +2440,67 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
     sourceMessageId: string | null;
     handoff: boolean;
   }> = [];
+  const fetchPresentationAssets = async (presentation?: Presentation) => {
+    const [pictures, map] = await Promise.all([
+      cardPictures(presentation, dependencies.cardImage, signal),
+      cardMap(presentation, dependencies.mapTile, signal),
+    ]);
+    return { pictures, map };
+  };
+  const storePresentationAssets = async (
+    client: PoolClient,
+    presentation: Presentation | undefined,
+    assets: Awaited<ReturnType<typeof fetchPresentationAssets>>,
+    cleanup: Array<() => Promise<void>>,
+  ) => {
+    if (!presentation) return undefined;
+    const stored = [];
+    for (const [index, picture] of assets.pictures.entries()) {
+      if (!picture) {
+        stored.push(null);
+        continue;
+      }
+      const alt = pictureAlt(presentation, index);
+      const artifact = await artifacts.storeArtifact(
+        Buffer.from(picture.bytes),
+        `${alt}.${picture.mimeType.split('/')[1]}`,
+        picture.mimeType,
+        threadId,
+        client,
+        (remove) => cleanup.push(remove),
+      );
+      stored.push({ artifactId: artifact.id, alt });
+    }
+    let next = withPictures(presentation, stored);
+    if (next.type === 'items') {
+      const { map: _map, ...card } = next;
+      const tiles = [];
+      for (const [index, tile] of (assets.map?.tiles ?? []).entries()) {
+        const storedTile = await artifacts.storeArtifact(
+          Buffer.from(tile.bytes),
+          `map-tile-${index + 1}.${tile.mimeType.split('/')[1]}`,
+          tile.mimeType,
+          threadId,
+          client,
+          (remove) => cleanup.push(remove),
+        );
+        tiles.push({ artifactId: storedTile.id, alt: 'Map tile' });
+      }
+      next = {
+        ...card,
+        ...(assets.map && {
+          map: {
+            zoom: assets.map.frame.zoom,
+            x: assets.map.frame.x,
+            y: assets.map.frame.y,
+            columns: assets.map.frame.columns,
+            tiles,
+          },
+        }),
+      };
+    }
+    return next;
+  };
   const post = async (
     text: string,
     attachments: Artifact[] = [],
@@ -2409,78 +2515,54 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
     const created = new Map<string, Artifact>();
     const cleanup: Array<() => Promise<void>> = [];
     let rolledBack = false;
-    const [pictures, map] = await Promise.all([
-      cardPictures(presentation, dependencies.cardImage, signal),
-      cardMap(presentation, dependencies.mapTile, signal),
-    ]);
+    const assets = await fetchPresentationAssets(presentation);
+    const references = replyFileReferences(text);
+    const stagedFiles = new Map<string, { bytes: Buffer; fileName: string; mimeType: string }>();
+    const skippedPaths = new Set<string>();
+    for (const reference of references) {
+      const path = posix.resolve(`/workspace/${threadId}`, reference.path);
+      if (published.has(path) || stagedFiles.has(path) || skippedPaths.has(path)) continue;
+      const read = dependencies.readArtifact;
+      if (!read) throw new Error('Workspace file delivery is unavailable.');
+      await ensureCurrent();
+      try {
+        const resolved = artifacts.resolvePublication(threadId, path);
+        const bytes = Buffer.from(
+          await read(threadId, resolved.relativePath, fileBytes, 'publication'),
+        );
+        stagedFiles.set(path, {
+          bytes,
+          fileName: resolved.fileName,
+          mimeType: resolved.mimeType,
+        });
+      } catch (error) {
+        if (signal.aborted) throw error;
+        skippedPaths.add(path);
+        logFailure('reply_file_skipped', error, { threadId, turnId });
+      }
+    }
     try {
       const id = await current(async (client) => {
         afterRollback(client, () => {
           rolledBack = true;
         });
-        if (presentation) {
-          const stored = [];
-          for (const [index, picture] of pictures.entries()) {
-            if (!picture) {
-              stored.push(null);
-              continue;
-            }
-            const alt = pictureAlt(presentation, index);
-            const artifact = await artifacts.storeArtifact(
-              Buffer.from(picture.bytes),
-              `${alt}.${picture.mimeType.split('/')[1]}`,
-              picture.mimeType,
-              threadId,
-              client,
-              (remove) => cleanup.push(remove),
-            );
-            stored.push({ artifactId: artifact.id, alt });
-          }
-          presentation = withPictures(presentation, stored);
-        }
-        if (presentation?.type === 'items') {
-          const { map: _map, ...card } = presentation;
-          const tiles = [];
-          for (const [index, tile] of (map?.tiles ?? []).entries()) {
-            const stored = await artifacts.storeArtifact(
-              Buffer.from(tile.bytes),
-              `map-tile-${index + 1}.${tile.mimeType.split('/')[1]}`,
-              tile.mimeType,
-              threadId,
-              client,
-              (remove) => cleanup.push(remove),
-            );
-            tiles.push({ artifactId: stored.id, alt: 'Map tile' });
-          }
-          presentation = {
-            ...card,
-            ...(map && {
-              map: {
-                zoom: map.frame.zoom,
-                x: map.frame.x,
-                y: map.frame.y,
-                columns: map.frame.columns,
-                tiles,
-              },
-            }),
-          };
-        }
+        presentation = await storePresentationAssets(client, presentation, assets, cleanup);
         const files = new Map(attachments.map((file) => [file.id, file]));
-        const references = replyFileReferences(text);
         const replacements: Array<{ start: number; end: number; artifact: Artifact }> = [];
         for (const reference of references) {
           const path = posix.resolve(`/workspace/${threadId}`, reference.path);
+          if (skippedPaths.has(path)) continue;
           let artifact = created.get(path) ?? published.get(path);
           if (!artifact) {
-            const read = dependencies.readArtifact;
-            if (!read) throw new Error('Workspace file delivery is unavailable.');
+            const staged = stagedFiles.get(path);
+            if (!staged) continue;
             await client.query('SAVEPOINT reply_file');
             try {
-              artifact = await artifacts.publishArtifact(
+              artifact = await artifacts.storeArtifact(
+                staged.bytes,
+                staged.fileName,
+                staged.mimeType,
                 threadId,
-                path,
-                undefined,
-                read,
                 client,
                 (remove) => cleanup.push(remove),
               );
@@ -2831,6 +2913,13 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         await post(text, pending, streamId, replyToMessageId, presentation, handoff);
         shared.splice(0, pending.length);
       },
+      validatePresentation: async (presentation) => {
+        const visual = presentationSchema.parse(presentation);
+        if (!presentationImages(visual).length) return;
+        await current(async (client) => {
+          await validatePresentationImages(client, ownerId, threadId, visual);
+        });
+      },
       delta: (text, streamId, done) => {
         if (!signal.aborted && !turn.background && turn.channel === 'web')
           delta({ ownerId, channel: turn.channel, threadId, turnId, text, streamId, done });
@@ -3019,16 +3108,16 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       publish: async (path, name) => {
         const read = dependencies.readArtifact;
         if (!read) throw new Error('Workspace file delivery is unavailable.');
+        const targetPath = taskContext
+          ? posix.resolve(`/workspace/${threadId}/tasks/${taskContext.id}`, path)
+          : path;
+        const resolved = artifacts.resolvePublication(threadId, targetPath, name);
+        await ensureCurrent();
+        const bytes = Buffer.from(
+          await read(threadId, resolved.relativePath, fileBytes, 'publication'),
+        );
         const artifact = await current((client) =>
-          artifacts.publishArtifact(
-            threadId,
-            taskContext
-              ? posix.resolve(`/workspace/${threadId}/tasks/${taskContext.id}`, path)
-              : path,
-            name,
-            read,
-            client,
-          ),
+          artifacts.storeArtifact(bytes, resolved.fileName, resolved.mimeType, threadId, client),
         );
         published.set(
           posix.resolve(
@@ -3101,6 +3190,11 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       questionText && result.answerChoices
         ? answerChoicesSchema.parse(result.answerChoices)
         : undefined;
+    const questionPresentation =
+      questionText && result.presentation ? result.presentation : undefined;
+    const questionPresentationAssets = questionPresentation
+      ? await fetchPresentationAssets(questionPresentation)
+      : undefined;
     let questionAudio: GeneratedAudio | undefined;
     const speechText = (
       questionText && answerChoices
@@ -3156,7 +3250,12 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         logFailure('speech_reply_failed', error, { threadId, turnId });
       }
     }
+    const questionCleanup: Array<() => Promise<void>> = [];
+    let questionRolledBack = false;
     await current(async (client) => {
+      afterRollback(client, () => {
+        questionRolledBack = true;
+      });
       if (result.status === 'succeeded') {
         await cardInteractions.fulfillSession(client, turn.session_id);
         if (!(await finishTurn(client, turnId, 'succeeded'))) return;
@@ -3191,6 +3290,14 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
               client,
             ),
           );
+        const storedPresentation = questionPresentationAssets
+          ? await storePresentationAssets(
+              client,
+              questionPresentation,
+              questionPresentationAssets,
+              questionCleanup,
+            )
+          : undefined;
         const messageId = await insertAssistantMessage(
           client,
           ref,
@@ -3198,7 +3305,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
           shared.splice(0),
           undefined,
           result.replyToMessageId,
-          undefined,
+          storedPresentation,
           answerChoices,
           dependencies.analytics,
         );
@@ -3221,7 +3328,8 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         if (result.status === 'waiting_credentials' || result.waitingFor === 'credentials')
           await dependencies.bindVerificationQuestion?.(turnId, messageId, client);
       }
-    }).catch((error) => {
+    }).catch(async (error) => {
+      if (questionRolledBack) await Promise.allSettled(questionCleanup.map((remove) => remove()));
       if (!signal.aborted || timedOut) throw error;
     });
     if (timedOut) {
@@ -3385,7 +3493,9 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
             outcome === 'succeeded'
               ? replyCommitted
                 ? 'reply'
-                : 'no_reply'
+                : taskStarted
+                  ? 'task_started'
+                  : 'no_reply'
               : outcome === 'waiting_user' || outcome === 'waiting_credentials'
                 ? 'needs_owner'
                 : outcome,
