@@ -1,0 +1,52 @@
+name: Verify resolved Nod pull requests
+on:
+  push:
+    branches: ['verify/open-pr-checks-20261203']
+permissions:
+  contents: read
+jobs:
+  test:
+    name: PR ${{ matrix.pr }} on Linux with PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pr: 1683
+            sha: '33dc46b8065d0d1d1252a429e8e3378fe72fb96c'
+          - pr: 1748
+            sha: 'b53ef6553d75723f3b3033766867d4e0961b614a'
+          - pr: 1762
+            sha: 'd85e3cbe4ed7963500aee8e586059baccc25ff28'
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: nod
+          POSTGRES_PASSWORD: ci-fixture
+          POSTGRES_DB: nod_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data
+          --health-cmd "pg_isready -U nod -d nod_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      TEST_DATABASE_URL: postgresql://nod:ci-fixture@127.0.0.1:5432/nod_ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node
+      - name: Check changed behavior
+        run: |
+          case '${{ matrix.pr }}' in
+            1683) node --import tsx --test tests/accounts.test.ts tests/pi.test.ts ;;
+            1748) node --import tsx scripts/openapi.ts --check && node --import tsx --test tests/schedules.test.ts ;;
+            1762) node --import tsx --test tests/channel-application.test.ts ;;
+          esac
+      - name: Check TypeScript
+        if: always() && !cancelled()
+        run: pnpm exec tsc --noEmit
