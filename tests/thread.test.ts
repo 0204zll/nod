@@ -3563,7 +3563,7 @@ test(
             }
           };
           const start = await thread.submitUserMessage('Synthetic owner task creation');
-          await completed(start.turnId, 'immediate', true, 'no_reply');
+          await completed(start.turnId, 'immediate', true, 'task_started');
           const taskTurn = async (messageId: string) =>
             (
               await db.pool.query<{ id: string }>(
