@@ -4216,6 +4216,24 @@ test('scheduled runs never drop substantive plain text and keep conditional watc
   assert.equal(politeDeclinePrompts, 2);
   assert.deepEqual(politeDecline.replies, []);
 
+  let reminderNoChangesPrompts = 0;
+  const reminderNoChanges = await fixture(
+    async (_tools, emit) => {
+      reminderNoChangesPrompts++;
+      emit({ type: 'message_start' });
+      emit({
+        type: 'final',
+        text: 'Reminder: no changes to your 9am dentist tomorrow; bring your insurance card.',
+      });
+      emit({ type: 'message_end', status: 'succeeded' });
+    },
+    { background: true, scheduledRun: true },
+  );
+  assert.equal(reminderNoChangesPrompts, 2);
+  assert.deepEqual(reminderNoChanges.replies, [
+    'Reminder: no changes to your 9am dentist tomorrow; bring your insurance card.',
+  ]);
+
   let failedNudgePrompts = 0;
   const failedNudge = await fixture(
     async (_tools, emit) => {

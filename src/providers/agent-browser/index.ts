@@ -270,7 +270,6 @@ export function createAgentBrowserComputer(options: {
   const owner: {
     proxy?: ReturnType<typeof createBrowserProxy>;
     cdpUrl?: string;
-    deadCdpUrl?: string;
     launching?: Promise<string>;
     replaced?: boolean;
     watch?: Awaited<ReturnType<typeof watchBrowser>>;
@@ -549,14 +548,8 @@ export function createAgentBrowserComputer(options: {
   function ownerBrowser(saved: StoredScreen, signal?: AbortSignal): Promise<string> {
     owner.launching ??= (async () => {
       if (owner.cdpUrl) {
-        if (!owner.watch || owner.watch.open()) return owner.cdpUrl;
-        const alive = await watchOwner(owner.cdpUrl)
-          .then(() => true)
-          .catch(() => false);
-        if (alive) return owner.cdpUrl;
-        owner.deadCdpUrl = owner.cdpUrl;
-        delete owner.cdpUrl;
-        delete owner.watch;
+        if (!owner.watch?.open()) await watchOwner(owner.cdpUrl).catch(() => {});
+        return owner.cdpUrl;
       }
       return launchOwner(saved, signal);
     })().finally(() => delete owner.launching);
@@ -565,9 +558,9 @@ export function createAgentBrowserComputer(options: {
 
   async function launchOwner(saved: StoredScreen, signal?: AbortSignal) {
     const { config, initScript } = await browserFiles();
-    const service = { cwd: runtimeRoot, env: serviceEnvironment(), timeoutMs: 30_000 };
     if (!owner.replaced) {
       owner.replaced = true;
+      const service = { cwd: runtimeRoot, env: serviceEnvironment(), timeoutMs: 30_000 };
       await run(executable, ['--namespace', namespace, 'close', '--all'], service).catch(() => {});
       const info = await run(
         executable,
@@ -592,30 +585,6 @@ export function createAgentBrowserComputer(options: {
       if (socketDir)
         for (const file of await readdir(socketDir).catch(() => []))
           if (file.endsWith('.target')) await rm(resolve(socketDir, file), { force: true });
-    } else if (owner.deadCdpUrl) {
-      const deadUrl = owner.deadCdpUrl;
-      delete owner.deadCdpUrl;
-      await run(
-        executable,
-        ['--namespace', namespace, '--session', browserSessionId(ownerSession), 'close'],
-        service,
-      ).catch(() => {});
-      for (const state of browsers.values()) {
-        if (state.closing || state.browser !== deadUrl) continue;
-        await run(
-          executable,
-          ['--namespace', namespace, '--session', browserSessionId(state.id), 'close'],
-          service,
-        ).catch(() => {});
-        if (owner.socketDir)
-          await rm(resolve(owner.socketDir, `${browserSessionId(state.id)}.target`), {
-            force: true,
-          }).catch(() => {});
-        state.started = false;
-        delete state.browser;
-        delete state.socket;
-        forgetTabs(state);
-      }
     }
     owner.proxy ??= createBrowserProxy({ privateNetwork });
     const proxyUrl = await owner.proxy.url();
@@ -695,7 +664,7 @@ export function createAgentBrowserComputer(options: {
     owner.watch = await watchBrowser({
       cdpUrl,
       closed: () => {
-        if (owner.cdpUrl === cdpUrl) owner.deadCdpUrl = cdpUrl;
+        if (owner.cdpUrl === cdpUrl) delete owner.cdpUrl;
       },
       incoming: incomingDownloads,
       initScript: withoutPasskeys,
@@ -905,16 +874,8 @@ export function createAgentBrowserComputer(options: {
       return response.data ?? {};
     } finally {
       if (window && window !== state.root) await closeTab(window).catch(() => {});
-      if (action !== 'close' && state.browser !== cdpUrl && owner.watch && !owner.watch.open()) {
-        const alive = await watchOwner(cdpUrl)
-          .then(() => true)
-          .catch(() => false);
-        if (!alive && owner.cdpUrl === cdpUrl) {
-          owner.deadCdpUrl = cdpUrl;
-          delete owner.cdpUrl;
-          delete owner.watch;
-        }
-      }
+      if (action !== 'close' && state.browser !== cdpUrl && !owner.watch?.open())
+        delete owner.cdpUrl;
     }
   }
 

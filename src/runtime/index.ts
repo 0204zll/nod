@@ -440,13 +440,17 @@ export function createAgentRuntime(dependencies: {
     const isQuietScheduleSignal = (value: string) =>
       /^\s*`?NO_REPLY`?(?:\b|$)/i.test(value) ||
       (value.trim().length <= 200 && /\bNO_REPLY\b/i.test(value));
-    const isQuietNudgeReply = (value: string) =>
-      isQuietScheduleSignal(value) ||
-      (value.trim().length <= 240 &&
-        !/[\r\n]/.test(value.trim()) &&
-        /\b(?:nothing(?:\s+\w+){0,3}\s+to\s+(?:send|report|share|deliver|flag|alert|message|notify)|no\s+(?:new\s+)?(?:updates?|alerts?|changes?|messages?|items?|results?)(?:\s+to\s+(?:send|report|share|deliver))?|stay(?:ing)?\s+(?:quiet|silent)|no\s+(?:message|reply|alert|action)\s+(?:needed|required|necessary)|nothing\s+(?:changed|new\b.*report))\b/i.test(
-          value,
-        ));
+    const isQuietNudgeReply = (value: string) => {
+      if (isQuietScheduleSignal(value)) return true;
+      const trimmed = value.trim();
+      return (
+        trimmed.length <= 160 &&
+        !/[\r\n]/.test(trimmed) &&
+        /^(?:there\s+(?:is|are)\s+)?(?:nothing(?:\s+(?:new|urgent|notable|important))?\s+to\s+(?:send|report|share|deliver|flag|alert|message|notify)|no\s+(?:new\s+)?(?:updates?|alerts?|changes?|messages?|items?|results?)(?:\s+to\s+(?:send|report|share|deliver))?|stay(?:ing)?\s+(?:quiet|silent)|no\s+(?:message|reply|alert|action)\s+(?:is\s+)?(?:needed|required|necessary)|nothing\s+(?:has\s+)?changed)(?:\s+(?:right\s+now|at\s+this\s+time|this\s+time|today|for\s+now|yet))?[.!]?$/i.test(
+          trimmed,
+        )
+      );
+    };
     const stripToolMarkup = (text: string) =>
       text
         .replace(/<invoke\b[\s\S]*?(?:<\/invoke>|$)/gi, '')
