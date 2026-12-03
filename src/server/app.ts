@@ -287,7 +287,7 @@ export interface AppDependencies {
   configuration?: () => Configuration;
   onboard?: (timeZone?: string, threadId?: string) => Promise<unknown>;
   forgetLearned?: () => Promise<void>;
-  taskLedger?: () => Promise<import('../shared/contracts.ts').Task[]>;
+  taskLedger?: (threadId?: string) => Promise<import('../shared/contracts.ts').Task[]>;
   activity?: () => Promise<Activity[]>;
   planningTasks?: () => string | undefined;
   phoneOffer?: () => Promise<PhoneOffer | undefined>;
@@ -591,7 +591,7 @@ export async function createApp(dependencies: AppDependencies = {}) {
       chatRecovery(thread.id),
       dependencies.phoneOffer?.(),
       dependencies.sleepNotice?.(),
-      dependencies.taskLedger?.(),
+      dependencies.taskLedger?.(thread.id),
     ]);
     const hasEarlierMessages = messages.rows.length > 150;
     const visibleIds = new Set(hiddenMessages.rows[0]!.visibleIds);

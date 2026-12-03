@@ -1862,6 +1862,8 @@ test('scenario API calls use authenticated local transport and refuse outside ta
     onboardingCompleted: false,
     usageData: false,
     traces: false,
+    teamBotsNotified: false,
+    teamBotsDismissed: false,
   };
   let writes = 0;
   let started = 0;
