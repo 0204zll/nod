@@ -4428,11 +4428,13 @@ test(
               messageId: string | null;
               messagePreview: string | null;
               messageText: string | null;
+              quiet?: boolean;
             }>;
           }>().runs;
           const briefingRun = historyRuns.find((entry) => entry.id === briefing.runId);
           assert.equal(briefingRun?.status, 'succeeded');
           assert.ok(briefingRun?.messageId);
+          assert.equal(briefingRun?.quiet, false);
           assert.equal(
             briefingRun?.messageText,
             'Synthetic morning briefing: two items due today.',
@@ -4441,6 +4443,18 @@ test(
           assert.equal(watchRun?.status, 'succeeded');
           assert.equal(watchRun?.messageId, null);
           assert.equal(watchRun?.messageText, null);
+          assert.equal(watchRun?.quiet, true);
+          await db.pool.query('UPDATE messages SET hidden_at=now() WHERE id=$1', [
+            briefingRun!.messageId,
+          ]);
+          const hiddenHistory = (await request('GET', '/api/schedule-runs?limit=20'))
+            .json<{ runs: Array<{ id: string; messageId: string | null; quiet?: boolean }> }>()
+            .runs.find((entry) => entry.id === briefing.runId);
+          assert.equal(hiddenHistory?.messageId, null);
+          assert.equal(hiddenHistory?.quiet, false);
+          await db.pool.query('UPDATE messages SET hidden_at=NULL WHERE id=$1', [
+            briefingRun!.messageId,
+          ]);
 
           const beforeAnalytics = analyticsEvents.length;
           const retried = await enqueueScheduled(

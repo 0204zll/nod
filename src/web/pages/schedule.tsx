@@ -351,6 +351,17 @@ export function ScheduleRow({
   );
 }
 
+function quietScheduleRun(run: ScheduleRun) {
+  return (
+    run.status === 'succeeded' &&
+    !run.error &&
+    !run.messageId &&
+    !run.observation &&
+    !run.attachmentMessageId &&
+    (run.quiet ?? true)
+  );
+}
+
 function ScheduleRunLine({
   run,
   selected,
@@ -387,12 +398,7 @@ function ScheduleRunLine({
               : run.error ||
                   run.messagePreview ||
                   run.observation?.summary ||
-                  (run.status === 'succeeded' &&
-                  !run.messageId &&
-                  !run.observation &&
-                  !run.attachmentMessageId
-                    ? 'Checked — nothing to send'
-                    : '');
+                  (quietScheduleRun(run) ? 'Checked — nothing to send' : '');
           })()}
         </span>
         <span className="schedule-run-cost">
@@ -475,11 +481,7 @@ function ScheduleRunDetail({
           <MessageText text={text} />
         </div>
       ) : (
-        run.status === 'succeeded' &&
-        !run.error &&
-        !run.messageId &&
-        !run.observation &&
-        !run.attachmentMessageId && <p className="saved-plan-note">Checked — nothing to send.</p>
+        quietScheduleRun(run) && <p className="saved-plan-note">Checked — nothing to send.</p>
       )}
       {run.attachmentMessageId && (
         <Button
