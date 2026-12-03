@@ -954,6 +954,7 @@ export async function createApp(dependencies: AppDependencies = {}) {
   });
   app.get('/api/events', async (_request, reply) => {
     reply.hijack();
+    if (reply.raw.destroyed || reply.raw.writableEnded) return;
     streams.add(reply.raw);
     reply.raw.writeHead(200, {
       'Content-Type': 'text/event-stream',
@@ -983,12 +984,17 @@ export async function createApp(dependencies: AppDependencies = {}) {
     };
     send({ type: 'refresh' });
     events.on('event', send);
-    const timer = setInterval(() => reply.raw.write(': keepalive\n\n'), 15000);
-    reply.raw.on('close', () => {
+    const timer = setInterval(() => {
+      if (!reply.raw.destroyed) reply.raw.write(': keepalive\n\n');
+    }, 15000);
+    timer.unref();
+    const cleanup = () => {
       streams.delete(reply.raw);
       clearInterval(timer);
       events.off('event', send);
-    });
+    };
+    reply.raw.on('close', cleanup);
+    if (reply.raw.destroyed) cleanup();
   });
   app.post('/api/uploads', async (request) => {
     const file = await request.file();
