@@ -1828,6 +1828,17 @@ async function captureNativeAnalytics({
           analytics_schema: posthogConfig.schemaVersion,
           environment: analyticsEnvironment(nodBuild),
           surface: 'desktop',
+          $lib: 'nod-desktop',
+          $device_type: 'Desktop',
+          $os:
+            process.platform === 'darwin'
+              ? 'Mac OS X'
+              : process.platform === 'win32'
+                ? 'Windows'
+                : process.platform === 'linux'
+                  ? 'Linux'
+                  : process.platform,
+          $os_version: process.getSystemVersion(),
           app_version: app.getVersion(),
           ...properties,
           route,
