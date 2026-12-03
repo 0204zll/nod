@@ -39,7 +39,7 @@ import { reconnectable } from '../../shared/onboarding';
 import { SignInActions, signInIssue } from '../components/connect-row';
 import { useAppSignIn } from '../hooks/use-app-sign-in';
 import { navigate } from '../lib/navigation';
-import { presentationChoices, presentationPick, presentationText } from '../../shared/presentation';
+import { presentationChoices, presentationText } from '../../shared/presentation';
 import { classifyVerificationReply, securityCodeIn } from '../../shared/verification-code';
 import { ChatTools } from '../components/chat-tools';
 import { ServiceLogo } from '../components/service-logo';
@@ -1073,34 +1073,9 @@ export function Chat({
           (message) => message.role === 'assistant' && message.turnId === phoneOfferTurn,
         )?.id
       : undefined);
-  const cardQuestions = new Map<string, Message>();
-  const questionsOnCard = new Set<string>();
-  visibleMessages.forEach((question, index) => {
-    const options = question.answerChoices?.options;
-    if (question.role !== 'assistant' || !options) return;
-    for (const card of visibleMessages.slice(Math.max(0, index - 3), index).reverse()) {
-      if (card.role !== 'assistant') return;
-      const pick = card.presentation && presentationPick(card.presentation);
-      if (!pick) continue;
-      if (
-        card.turnId === question.turnId &&
-        pick.choices.length === options.length &&
-        pick.choices.every((choice, at) => choice.label === options[at]!.label)
-      ) {
-        cardQuestions.set(card.id, question);
-        questionsOnCard.add(question.id);
-      }
-      return;
-    }
-  });
   const cardOptionTexts = new Map<string, Set<string>>();
   for (const message of visibleMessages) {
-    if (
-      message.role !== 'assistant' ||
-      !message.presentation ||
-      presentationPick(message.presentation)
-    )
-      continue;
+    if (message.role !== 'assistant' || !message.presentation || message.answerChoices) continue;
     const choices = presentationChoices(message.presentation);
     if (choices.length)
       cardOptionTexts.set(
@@ -2598,8 +2573,6 @@ export function Chat({
                             }
                           : undefined
                       }
-                      pickQuestion={cardQuestions.get(message.id)}
-                      choicesOnCard={questionsOnCard.has(message.id)}
                       chosenText={cardChoices.get(message.id)}
                       onChoose={
                         message.presentation?.type !== 'draft' ||
@@ -2631,8 +2604,7 @@ export function Chat({
                           : undefined
                       }
                       onAnswer={async (value, answer) => {
-                        const target = cardQuestions.get(message.id) ?? message;
-                        const replying = (id?: string) => id === message.id || id === target.id;
+                        const replying = (id?: string) => id === message.id;
                         if (replying(replyTo?.id) && composer.current?.hasDraft()) {
                           composer.current.focus();
                           throw new Error(
@@ -2640,13 +2612,13 @@ export function Chat({
                           );
                         }
                         if (
-                          target.interaction?.id &&
-                          target.interaction.status === 'open' &&
+                          message.interaction?.id &&
+                          message.interaction.status === 'open' &&
                           'choiceIds' in answer &&
                           !answer.custom
                         ) {
                           try {
-                            await post(`/api/interactions/${target.interaction.id}/select`, {
+                            await post(`/api/interactions/${message.interaction.id}/select`, {
                               optionIds: answer.choiceIds,
                             });
                             if (replying(replyTo?.id) && !composer.current?.hasDraft())
@@ -2662,7 +2634,7 @@ export function Chat({
                         const result = await send(
                           value,
                           [],
-                          { id: target.id, role: 'assistant', text: target.text },
+                          { id: message.id, role: 'assistant', text: message.text },
                           'answer_choice',
                           undefined,
                           answer,
@@ -2674,12 +2646,9 @@ export function Chat({
                         return result.sent;
                       }}
                       onDismiss={async () => {
-                        const target = cardQuestions.get(message.id) ?? message;
-                        const replying = (id?: string) => id === message.id || id === target.id;
+                        const replying = (id?: string) => id === message.id;
                         const clearReply = () => {
-                          setUnavailableQuestions(
-                            (current) => new Set([...current, message.id, target.id]),
-                          );
+                          setUnavailableQuestions((current) => new Set([...current, message.id]));
                           setReplyTo((current) => {
                             if (!replying(current?.id)) return current;
                             if (!composer.current?.hasDraft()) return null;
@@ -2688,9 +2657,9 @@ export function Chat({
                             return rest;
                           });
                         };
-                        const interactionId = target.interaction?.id;
+                        const interactionId = message.interaction?.id;
                         if (interactionId) {
-                          if (target.interaction?.status !== 'open') {
+                          if (message.interaction?.status !== 'open') {
                             clearReply();
                             return true;
                           }
@@ -2707,12 +2676,12 @@ export function Chat({
                             throw caught;
                           }
                         }
-                        if (!target.answerChoicesPending) {
+                        if (!message.answerChoicesPending) {
                           clearReply();
                           return true;
                         }
                         try {
-                          await post(`/api/messages/${target.id}/dismiss`, {});
+                          await post(`/api/messages/${message.id}/dismiss`, {});
                           clearReply();
                           return true;
                         } catch (caught) {

@@ -417,7 +417,7 @@ test('native visual replies need no filler and deduplicate only identical conten
         );
         await assert.rejects(
           call(tools, 'send_message', { text: '', presentation: choice, intent: 'final' }),
-          /cannot use intent "final"/,
+          /Unrecognized key: "pick"/,
         );
         const first = await call(tools, 'send_message', { text: '', presentation: visual });
         const repeated = await call(tools, 'send_message', { text: '  ', presentation: visual });
@@ -455,7 +455,7 @@ test('native visual replies need no filler and deduplicate only identical conten
     assert.deepEqual(failures.slice(0, 3), [
       'empty_message',
       'invalid_presentation',
-      'pick_with_final',
+      'invalid_presentation',
     ]);
     assert.ok(failures.slice(3).every((failure) => failure === undefined));
     assert.equal(result.result.status, 'succeeded');
@@ -492,11 +492,11 @@ test('a card still invalid after one correction is dropped so its text reaches t
       assert.match(first.message, /Invalid send_message arguments at \/presentation/);
       assert.equal(options.shouldStop([{ name: 'send_message', error: first.message }]), false);
       await assert.rejects(
-        call(tools, 'send_message', {
-          text: 'Choose one synthetic option.',
-          presentation: { ...invalid, pick: { question: 'Which?' } },
+        call(tools, 'ask_user', {
+          question: 'Which synthetic option?',
+          presentation: invalid,
         }),
-        /Invalid send_message arguments at \/presentation/,
+        /Invalid ask_user arguments at \/presentation/,
       );
       await assert.rejects(
         call(tools, 'send_message', { text: ' ', presentation: invalid }),
@@ -534,12 +534,7 @@ test('a card still invalid after one correction is dropped so its text reaches t
       text: 'The synthetic comparison is ready.\n\nSynthetic options\nSynthetic detail\nWaiting\nSynthetic photo',
     },
   ]);
-  assert.deepEqual(failures, [
-    'invalid_presentation',
-    'invalid_presentation',
-    'invalid_presentation',
-    undefined,
-  ]);
+  assert.deepEqual(failures, ['invalid_presentation', 'invalid_presentation', undefined]);
 });
 
 test('a dropped draft card keeps its message in the text, after an error that named every problem', async () => {

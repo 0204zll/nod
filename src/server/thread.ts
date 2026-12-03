@@ -584,6 +584,30 @@ export async function insertBugReportDraft(
   });
 }
 
+export async function validatePresentationImages(
+  client: PoolClient,
+  ownerId: string,
+  threadId: string,
+  visual: Presentation,
+) {
+  const images = presentationImages(visual);
+  if (!images.length) return [];
+  const rows = (
+    await client.query(
+      'SELECT * FROM artifacts WHERE id=ANY($1::uuid[]) AND owner_id=$2 AND thread_id=$3',
+      [[...new Set(images.map((image) => image.artifactId.toLowerCase()))], ownerId, threadId],
+    )
+  ).rows;
+  const owned = new Map(rows.map((row) => [row.id, row]));
+  for (const image of images) {
+    const stored = owned.get(image.artifactId.toLowerCase());
+    if (!stored || !rasterTypes.has(stored.mime_type))
+      throw new Error('The presentation image is unavailable in this conversation.');
+    image.artifactId = stored.id;
+  }
+  return rows;
+}
+
 export async function insertAssistantMessage(
   client: PoolClient,
   turn: TurnRef,
@@ -613,35 +637,20 @@ export async function insertAssistantMessage(
   }
   if (!text.trim() && !attachments.length && !visual)
     throw new Error('A message needs text, an attachment or a presentation.');
-  const images = visual ? presentationImages(visual) : [];
-  if (images.length) {
-    const rows = (
-      await client.query(
-        'SELECT * FROM artifacts WHERE id=ANY($1::uuid[]) AND owner_id=$2 AND thread_id=$3',
-        [
-          [...new Set(images.map((image) => image.artifactId.toLowerCase()))],
-          ownerId,
-          turn.threadId,
-        ],
-      )
-    ).rows;
-    const owned = new Map(rows.map((row) => [row.id, row]));
-    for (const image of images) {
-      const stored = owned.get(image.artifactId.toLowerCase());
-      if (!stored || !rasterTypes.has(stored.mime_type))
-        throw new Error('The presentation image is unavailable in this conversation.');
-      image.artifactId = stored.id;
+  if (visual) {
+    const rows = await validatePresentationImages(client, ownerId, turn.threadId, visual);
+    if (rows.length) {
+      const attached = new Map(attachments.map((item) => [item.id, item]));
+      const sharedIds = new Set(presentationAttachments(visual).map((image) => image.artifactId));
+      for (const row of rows) {
+        if (!sharedIds.has(row.id)) continue;
+        attached.set(row.id, {
+          ...artifactView(row),
+          ...(attached.get(row.id)?.source ? { source: attached.get(row.id)!.source } : {}),
+        });
+      }
+      attachments = [...attached.values()];
     }
-    const attached = new Map(attachments.map((item) => [item.id, item]));
-    const sharedIds = new Set(presentationAttachments(visual!).map((image) => image.artifactId));
-    for (const row of rows) {
-      if (!sharedIds.has(row.id)) continue;
-      attached.set(row.id, {
-        ...artifactView(row),
-        ...(attached.get(row.id)?.source ? { source: attached.get(row.id)!.source } : {}),
-      });
-    }
-    attachments = [...attached.values()];
   }
   if (replyToMessageId === undefined) replyToMessageId = turn.taskMessageId ?? null;
   await assertReplyTarget(client, turn.threadId, replyToMessageId ?? undefined);
@@ -2431,6 +2440,67 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
     sourceMessageId: string | null;
     handoff: boolean;
   }> = [];
+  const fetchPresentationAssets = async (presentation?: Presentation) => {
+    const [pictures, map] = await Promise.all([
+      cardPictures(presentation, dependencies.cardImage, signal),
+      cardMap(presentation, dependencies.mapTile, signal),
+    ]);
+    return { pictures, map };
+  };
+  const storePresentationAssets = async (
+    client: PoolClient,
+    presentation: Presentation | undefined,
+    assets: Awaited<ReturnType<typeof fetchPresentationAssets>>,
+    cleanup: Array<() => Promise<void>>,
+  ) => {
+    if (!presentation) return undefined;
+    const stored = [];
+    for (const [index, picture] of assets.pictures.entries()) {
+      if (!picture) {
+        stored.push(null);
+        continue;
+      }
+      const alt = pictureAlt(presentation, index);
+      const artifact = await artifacts.storeArtifact(
+        Buffer.from(picture.bytes),
+        `${alt}.${picture.mimeType.split('/')[1]}`,
+        picture.mimeType,
+        threadId,
+        client,
+        (remove) => cleanup.push(remove),
+      );
+      stored.push({ artifactId: artifact.id, alt });
+    }
+    let next = withPictures(presentation, stored);
+    if (next.type === 'items') {
+      const { map: _map, ...card } = next;
+      const tiles = [];
+      for (const [index, tile] of (assets.map?.tiles ?? []).entries()) {
+        const storedTile = await artifacts.storeArtifact(
+          Buffer.from(tile.bytes),
+          `map-tile-${index + 1}.${tile.mimeType.split('/')[1]}`,
+          tile.mimeType,
+          threadId,
+          client,
+          (remove) => cleanup.push(remove),
+        );
+        tiles.push({ artifactId: storedTile.id, alt: 'Map tile' });
+      }
+      next = {
+        ...card,
+        ...(assets.map && {
+          map: {
+            zoom: assets.map.frame.zoom,
+            x: assets.map.frame.x,
+            y: assets.map.frame.y,
+            columns: assets.map.frame.columns,
+            tiles,
+          },
+        }),
+      };
+    }
+    return next;
+  };
   const post = async (
     text: string,
     attachments: Artifact[] = [],
@@ -2445,10 +2515,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
     const created = new Map<string, Artifact>();
     const cleanup: Array<() => Promise<void>> = [];
     let rolledBack = false;
-    const [pictures, map] = await Promise.all([
-      cardPictures(presentation, dependencies.cardImage, signal),
-      cardMap(presentation, dependencies.mapTile, signal),
-    ]);
+    const assets = await fetchPresentationAssets(presentation);
     const references = replyFileReferences(text);
     const stagedFiles = new Map<string, { bytes: Buffer; fileName: string; mimeType: string }>();
     const skippedPaths = new Set<string>();
@@ -2479,53 +2546,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         afterRollback(client, () => {
           rolledBack = true;
         });
-        if (presentation) {
-          const stored = [];
-          for (const [index, picture] of pictures.entries()) {
-            if (!picture) {
-              stored.push(null);
-              continue;
-            }
-            const alt = pictureAlt(presentation, index);
-            const artifact = await artifacts.storeArtifact(
-              Buffer.from(picture.bytes),
-              `${alt}.${picture.mimeType.split('/')[1]}`,
-              picture.mimeType,
-              threadId,
-              client,
-              (remove) => cleanup.push(remove),
-            );
-            stored.push({ artifactId: artifact.id, alt });
-          }
-          presentation = withPictures(presentation, stored);
-        }
-        if (presentation?.type === 'items') {
-          const { map: _map, ...card } = presentation;
-          const tiles = [];
-          for (const [index, tile] of (map?.tiles ?? []).entries()) {
-            const stored = await artifacts.storeArtifact(
-              Buffer.from(tile.bytes),
-              `map-tile-${index + 1}.${tile.mimeType.split('/')[1]}`,
-              tile.mimeType,
-              threadId,
-              client,
-              (remove) => cleanup.push(remove),
-            );
-            tiles.push({ artifactId: stored.id, alt: 'Map tile' });
-          }
-          presentation = {
-            ...card,
-            ...(map && {
-              map: {
-                zoom: map.frame.zoom,
-                x: map.frame.x,
-                y: map.frame.y,
-                columns: map.frame.columns,
-                tiles,
-              },
-            }),
-          };
-        }
+        presentation = await storePresentationAssets(client, presentation, assets, cleanup);
         const files = new Map(attachments.map((file) => [file.id, file]));
         const replacements: Array<{ start: number; end: number; artifact: Artifact }> = [];
         for (const reference of references) {
@@ -2892,6 +2913,13 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         await post(text, pending, streamId, replyToMessageId, presentation, handoff);
         shared.splice(0, pending.length);
       },
+      validatePresentation: async (presentation) => {
+        const visual = presentationSchema.parse(presentation);
+        if (!presentationImages(visual).length) return;
+        await current(async (client) => {
+          await validatePresentationImages(client, ownerId, threadId, visual);
+        });
+      },
       delta: (text, streamId, done) => {
         if (!signal.aborted && !turn.background && turn.channel === 'web')
           delta({ ownerId, channel: turn.channel, threadId, turnId, text, streamId, done });
@@ -3153,6 +3181,11 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       questionText && result.answerChoices
         ? answerChoicesSchema.parse(result.answerChoices)
         : undefined;
+    const questionPresentation =
+      questionText && result.presentation ? result.presentation : undefined;
+    const questionPresentationAssets = questionPresentation
+      ? await fetchPresentationAssets(questionPresentation)
+      : undefined;
     let questionAudio: GeneratedAudio | undefined;
     const speechText = (
       questionText && answerChoices
@@ -3208,7 +3241,12 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         logFailure('speech_reply_failed', error, { threadId, turnId });
       }
     }
+    const questionCleanup: Array<() => Promise<void>> = [];
+    let questionRolledBack = false;
     await current(async (client) => {
+      afterRollback(client, () => {
+        questionRolledBack = true;
+      });
       if (result.status === 'succeeded') {
         await cardInteractions.fulfillSession(client, turn.session_id);
         if (!(await finishTurn(client, turnId, 'succeeded'))) return;
@@ -3243,6 +3281,14 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
               client,
             ),
           );
+        const storedPresentation = questionPresentationAssets
+          ? await storePresentationAssets(
+              client,
+              questionPresentation,
+              questionPresentationAssets,
+              questionCleanup,
+            )
+          : undefined;
         const messageId = await insertAssistantMessage(
           client,
           ref,
@@ -3250,7 +3296,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
           shared.splice(0),
           undefined,
           result.replyToMessageId,
-          undefined,
+          storedPresentation,
           answerChoices,
           dependencies.analytics,
         );
@@ -3273,7 +3319,8 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         if (result.status === 'waiting_credentials' || result.waitingFor === 'credentials')
           await dependencies.bindVerificationQuestion?.(turnId, messageId, client);
       }
-    }).catch((error) => {
+    }).catch(async (error) => {
+      if (questionRolledBack) await Promise.allSettled(questionCleanup.map((remove) => remove()));
       if (!signal.aborted || timedOut) throw error;
     });
     if (timedOut) {

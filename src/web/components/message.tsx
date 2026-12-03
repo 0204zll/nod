@@ -24,7 +24,6 @@ import { reactionEmoji } from '../../shared/emoji';
 import {
   presentationChoices,
   presentationImages,
-  presentationPick,
   presentationSchema,
   presentationText,
   scheduleRunText,
@@ -398,14 +397,10 @@ export function MessageBubble({
   handoffPaused,
   work,
   task,
-  pickQuestion,
-  choicesOnCard = false,
   onChoose,
   chosenText,
 }: {
   message: Message;
-  pickQuestion?: Message;
-  choicesOnCard?: boolean;
   onChoose?(text: string): Promise<boolean>;
   chosenText?: string;
   work?: MessageWork;
@@ -436,6 +431,12 @@ export function MessageBubble({
     (message.role === 'user' ? message.displayText : undefined) ??
     message.audioCaption ??
     message.text;
+  const hasCardChoices = Boolean(
+    message.role === 'assistant' &&
+    !streaming &&
+    message.answerChoices &&
+    (message.presentation?.type === 'items' || message.presentation?.type === 'compare'),
+  );
   const card =
     message.role !== 'assistant' || streaming
       ? null
@@ -443,7 +444,7 @@ export function MessageBubble({
         ? 'approval'
         : !message.answerChoices
           ? null
-          : choicesOnCard
+          : hasCardChoices
             ? null
             : message.answerChoicesPending
               ? onAnswer
@@ -504,16 +505,11 @@ export function MessageBubble({
   const [written, setWritten] = useState('');
   const [sending, setSending] = useState(false);
   const [gone, setGone] = useState(false);
-  const pickOptions = pickQuestion?.answerChoices?.options;
-  const multiple = pickQuestion?.answerChoices?.multiple === true;
-  const answeredIds = pickQuestion?.choiceAnswer?.choiceIds;
+  const pickOptions = hasCardChoices ? message.answerChoices?.options : undefined;
+  const multiple = hasCardChoices && message.answerChoices?.multiple === true;
+  const answeredIds = hasCardChoices ? message.choiceAnswer?.choiceIds : undefined;
   const openChoices =
-    !pickOptions &&
-    onChoose &&
-    message.role === 'assistant' &&
-    !streaming &&
-    message.presentation &&
-    !presentationPick(message.presentation)
+    !pickOptions && onChoose && message.role === 'assistant' && !streaming && message.presentation
       ? presentationChoices(message.presentation).map((choice, index) => ({
           ...choice,
           id: String(index),
@@ -524,12 +520,13 @@ export function MessageBubble({
   );
   const openAnswered = chosenText !== undefined;
   const interactionClosed = Boolean(
-    pickQuestion?.interaction &&
-    (pickQuestion.interaction.status === 'expired' ||
-      pickQuestion.interaction.status === 'superseded' ||
-      pickQuestion.interaction.status === 'cancelled'),
+    hasCardChoices &&
+    message.interaction &&
+    (message.interaction.status === 'expired' ||
+      message.interaction.status === 'superseded' ||
+      message.interaction.status === 'cancelled'),
   );
-  const interactionSelected = pickQuestion?.interaction?.selectedOptionIds;
+  const interactionSelected = hasCardChoices ? message.interaction?.selectedOptionIds : undefined;
   const effectiveAnsweredIds = answeredIds ?? interactionSelected;
   const pickChoices = openChoices.length ? openChoices : (pickOptions ?? []);
   const answered = openChoices.length
@@ -546,16 +543,17 @@ export function MessageBubble({
     gone ||
     interactionClosed ||
     (!openChoices.length &&
-      Boolean(pickQuestion) &&
-      !pickQuestion!.answerChoicesPending &&
-      !pickQuestion!.choiceAnswer &&
+      hasCardChoices &&
+      !message.answerChoicesPending &&
+      !message.choiceAnswer &&
       !sending);
   const cardPickSent =
     answered.length > 0 ||
     openAnswered ||
-    Boolean(pickQuestion?.choiceAnswer) ||
-    pickQuestion?.interaction?.status === 'selected' ||
-    pickQuestion?.interaction?.status === 'fulfilled';
+    (hasCardChoices &&
+      (Boolean(message.choiceAnswer) ||
+        message.interaction?.status === 'selected' ||
+        message.interaction?.status === 'fulfilled'));
   const cardPick: CardPick | null =
     pickChoices.length && (!cardPickClosed || cardPickSent)
       ? {
@@ -567,7 +565,7 @@ export function MessageBubble({
             ? answersDisabled === true || sending || openAnswered
             : gone ||
               interactionClosed ||
-              !pickQuestion!.answerChoicesPending ||
+              !message.answerChoicesPending ||
               !onAnswer ||
               answersDisabled === true ||
               sending,
@@ -1103,7 +1101,11 @@ export function MessageBubble({
                   </Suspense>
                 ) : (
                   <CardPickContext.Provider value={cardPick}>
-                    <MessagePresentation value={message.presentation} messageId={message.id} />
+                    <MessagePresentation
+                      value={message.presentation}
+                      messageId={message.id}
+                      preferList={hasCardChoices}
+                    />
                   </CardPickContext.Provider>
                 ))}
               {message.role === 'assistant' && message.attachments.length > 0 && (
@@ -1258,7 +1260,11 @@ export function MessageBubble({
           message.presentation &&
           ((outsideCard && !cardInRow) || message.presentation.type === 'apps') && (
             <CardPickContext.Provider value={cardPick}>
-              <MessagePresentation value={message.presentation} messageId={message.id} />
+              <MessagePresentation
+                value={message.presentation}
+                messageId={message.id}
+                preferList={hasCardChoices}
+              />
             </CardPickContext.Provider>
           )}
         {message.role === 'assistant' && !streaming && message.approval?.fields && (
