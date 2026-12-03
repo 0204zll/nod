@@ -198,11 +198,6 @@ const status = z.strictObject({
       'new for something needing the owner, waiting for an open request, done for settled, failed for blocked or refused.',
     ),
 });
-const pick = z
-  .strictObject({ question: text(300), multiple: z.boolean().optional() })
-  .describe(
-    'Ask the owner to choose from this card. Each row (items) or column (compare) becomes an answer choice below it, and the turn waits for the answer.',
-  );
 const badge = text(24).describe(
   'A two or three word highlight such as Top pick, Cheapest or Closest. At most one or two per card.',
 );
@@ -232,7 +227,6 @@ const tags = z
 const itemsInput = z.strictObject({
   ...common,
   type: z.literal('items'),
-  pick: pick.optional(),
   label: text(80).optional(),
   layout: z
     .enum(['list', 'tiles'])
@@ -457,7 +451,6 @@ const factsPresentation = z.strictObject({
 const comparePresentation = z.strictObject({
   ...common,
   type: z.literal('compare'),
-  pick: pick.optional(),
   columns: z
     .array(
       z.union([
@@ -856,12 +849,9 @@ export const presentationInputSchema = z
       (schema) => schema !== itemsPresentation && !notWrittenByPi.has(schema.shape.type.value),
     ),
   ])
-  .pipe(presentationSchema)
-  .refine((value) => !('pick' in value && value.pick) || pickLabels(value).length <= 6, {
-    message: 'A card to pick from holds at most six rows. Show the best six.',
-  });
+  .pipe(presentationSchema);
 
-function pickLabels(value: Presentation) {
+export function presentationPickChoices(value: Presentation) {
   if (value.type === 'compare')
     return value.columns.map(compareColumn).map((column) => ({
       label: column.label,
@@ -887,12 +877,6 @@ export const draftSendLabel = 'Send it';
 export function presentationChoices(value: Presentation) {
   if (value.type === 'draft' && value.status === 'draft') return [{ label: draftSendLabel }];
   return [];
-}
-
-export function presentationPick(value: Presentation) {
-  return (value.type === 'items' || value.type === 'compare') && value.pick
-    ? { ...value.pick, choices: pickLabels(value) }
-    : undefined;
 }
 
 export type Presentation = z.infer<typeof presentationSchema>;

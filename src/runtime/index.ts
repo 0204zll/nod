@@ -105,7 +105,6 @@ function withoutCard(error: { path: string; schema: unknown }, params: unknown) 
   const { presentation, ...rest } = params as Record<string, unknown>;
   if (typeof rest.text !== 'string' || !rest.text.trim()) return;
   if (!presentation || typeof presentation !== 'object' || Array.isArray(presentation)) return;
-  if ('pick' in presentation) return;
   return rest;
 }
 function withNote(output: unknown, note: string) {
@@ -384,6 +383,7 @@ export function createAgentRuntime(dependencies: {
     let owedRefused = false;
     let spoke = false;
     let waitingReplyTo: string | undefined;
+    let waitingPresentation: Presentation | undefined;
     let answered = false;
     let lastNote = '';
     let reported = false;
@@ -476,21 +476,11 @@ export function createAgentRuntime(dependencies: {
       );
     };
     let handoffBrowserId: string | undefined;
-    let deferredPause:
-      | {
-          reason: Parameters<Turn['pause']>[0];
-          message?: string;
-          choices?: Parameters<Turn['pause']>[2];
-          replyToMessageId?: string;
-        }
-      | undefined;
-    let pausePromise: Promise<void> | undefined;
-    const commitPause = async (
-      reason: Parameters<Turn['pause']>[0],
-      message?: string,
-      choices?: Parameters<Turn['pause']>[2],
-      replyToMessageId?: string,
-    ) => {
+    const pause: Turn['pause'] = async (reason, message, choices, options) => {
+      if (reason === 'question') {
+        if (!splitQuestion(message ?? '').lead && !options?.presentation) answerFirst(true);
+        await readFirst();
+      }
       if (browsed) {
         const hold = computer.hold(browserId, true);
         if (reason === 'browser') await hold;
@@ -499,29 +489,12 @@ export function createAgentRuntime(dependencies: {
       status = reason === 'credentials' ? 'waiting_credentials' : 'waiting_user';
       waitingFor = reason === 'browser' ? 'question' : reason;
       waitingMessage = message;
-      waitingReplyTo = reason === 'question' ? replyToMessageId : undefined;
+      waitingReplyTo = reason === 'question' ? options?.replyToMessageId : undefined;
+      waitingPresentation = reason === 'question' ? options?.presentation : undefined;
       answerChoices = reason === 'question' ? choices : undefined;
       if (reason === 'browser') handoffBrowserId = browserId;
       stopped = true;
       abortSession();
-    };
-    const pause: Turn['pause'] = async (reason, message, choices, options) => {
-      if (reason === 'question') {
-        if (!options?.answered && !splitQuestion(message ?? '').lead) answerFirst(true);
-        if (options?.answered && options.deferred && (await unread())) return false;
-        await readFirst();
-      }
-      if (options?.deferred) {
-        deferredPause = {
-          reason,
-          message,
-          choices,
-          replyToMessageId: options.replyToMessageId,
-        };
-        return true;
-      }
-      deferredPause = undefined;
-      await commitPause(reason, message, choices, options?.replyToMessageId);
       return true;
     };
     const confirm = async (result: unknown) => {
@@ -1470,17 +1443,6 @@ export function createAgentRuntime(dependencies: {
         timeZone: context.timeZone,
         runTool: sandboxTool(execution, workspace.path),
         shouldStop: (results) => {
-          if (deferredPause && !results?.some((result) => result.error !== undefined)) {
-            const pending = deferredPause;
-            deferredPause = undefined;
-            pausePromise = commitPause(
-              pending.reason,
-              pending.message,
-              pending.choices,
-              pending.replyToMessageId,
-            );
-            return true;
-          }
           if (stopped || finalDelivered) return true;
           if (progress.stopped(results)) return true;
           if (checkInBlocked) checkInStrikes++;
@@ -1683,17 +1645,6 @@ export function createAgentRuntime(dependencies: {
         audio ? undefined : (observer?.stable ?? scheduled?.stable),
       );
       await pendingReplies;
-      await pausePromise;
-      if (deferredPause && !stopped) {
-        const pending = deferredPause;
-        deferredPause = undefined;
-        await commitPause(
-          pending.reason,
-          pending.message,
-          pending.choices,
-          pending.replyToMessageId,
-        );
-      }
       signal.throwIfAborted();
       const toolFailure = progress.failure(dependencies.redactError ?? String);
       if (toolFailure) throw toolFailure;
@@ -1744,6 +1695,7 @@ export function createAgentRuntime(dependencies: {
         ...(waitingFor ? { waitingFor } : {}),
         ...(waitingMessage ? { message: waitingMessage } : {}),
         ...(waitingMessage && waitingReplyTo ? { replyToMessageId: waitingReplyTo } : {}),
+        ...(waitingPresentation ? { presentation: waitingPresentation } : {}),
         ...(answerChoices ? { answerChoices } : {}),
         ...(handoffBrowserId ? { handoffBrowserId } : {}),
       };

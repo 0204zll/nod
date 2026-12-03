@@ -2368,6 +2368,67 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
     sourceMessageId: string | null;
     handoff: boolean;
   }> = [];
+  const fetchPresentationAssets = async (presentation?: Presentation) => {
+    const [pictures, map] = await Promise.all([
+      cardPictures(presentation, dependencies.cardImage, signal),
+      cardMap(presentation, dependencies.mapTile, signal),
+    ]);
+    return { pictures, map };
+  };
+  const storePresentationAssets = async (
+    client: PoolClient,
+    presentation: Presentation | undefined,
+    assets: Awaited<ReturnType<typeof fetchPresentationAssets>>,
+    cleanup: Array<() => Promise<void>>,
+  ) => {
+    if (!presentation) return undefined;
+    const stored = [];
+    for (const [index, picture] of assets.pictures.entries()) {
+      if (!picture) {
+        stored.push(null);
+        continue;
+      }
+      const alt = pictureAlt(presentation, index);
+      const artifact = await artifacts.storeArtifact(
+        Buffer.from(picture.bytes),
+        `${alt}.${picture.mimeType.split('/')[1]}`,
+        picture.mimeType,
+        threadId,
+        client,
+        (remove) => cleanup.push(remove),
+      );
+      stored.push({ artifactId: artifact.id, alt });
+    }
+    let next = withPictures(presentation, stored);
+    if (next.type === 'items') {
+      const { map: _map, ...card } = next;
+      const tiles = [];
+      for (const [index, tile] of (assets.map?.tiles ?? []).entries()) {
+        const storedTile = await artifacts.storeArtifact(
+          Buffer.from(tile.bytes),
+          `map-tile-${index + 1}.${tile.mimeType.split('/')[1]}`,
+          tile.mimeType,
+          threadId,
+          client,
+          (remove) => cleanup.push(remove),
+        );
+        tiles.push({ artifactId: storedTile.id, alt: 'Map tile' });
+      }
+      next = {
+        ...card,
+        ...(assets.map && {
+          map: {
+            zoom: assets.map.frame.zoom,
+            x: assets.map.frame.x,
+            y: assets.map.frame.y,
+            columns: assets.map.frame.columns,
+            tiles,
+          },
+        }),
+      };
+    }
+    return next;
+  };
   const post = async (
     text: string,
     attachments: Artifact[] = [],
@@ -2382,62 +2443,13 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
     const created = new Map<string, Artifact>();
     const cleanup: Array<() => Promise<void>> = [];
     let rolledBack = false;
-    const [pictures, map] = await Promise.all([
-      cardPictures(presentation, dependencies.cardImage, signal),
-      cardMap(presentation, dependencies.mapTile, signal),
-    ]);
+    const assets = await fetchPresentationAssets(presentation);
     try {
       const id = await current(async (client) => {
         afterRollback(client, () => {
           rolledBack = true;
         });
-        if (presentation) {
-          const stored = [];
-          for (const [index, picture] of pictures.entries()) {
-            if (!picture) {
-              stored.push(null);
-              continue;
-            }
-            const alt = pictureAlt(presentation, index);
-            const artifact = await artifacts.storeArtifact(
-              Buffer.from(picture.bytes),
-              `${alt}.${picture.mimeType.split('/')[1]}`,
-              picture.mimeType,
-              threadId,
-              client,
-              (remove) => cleanup.push(remove),
-            );
-            stored.push({ artifactId: artifact.id, alt });
-          }
-          presentation = withPictures(presentation, stored);
-        }
-        if (presentation?.type === 'items') {
-          const { map: _map, ...card } = presentation;
-          const tiles = [];
-          for (const [index, tile] of (map?.tiles ?? []).entries()) {
-            const stored = await artifacts.storeArtifact(
-              Buffer.from(tile.bytes),
-              `map-tile-${index + 1}.${tile.mimeType.split('/')[1]}`,
-              tile.mimeType,
-              threadId,
-              client,
-              (remove) => cleanup.push(remove),
-            );
-            tiles.push({ artifactId: stored.id, alt: 'Map tile' });
-          }
-          presentation = {
-            ...card,
-            ...(map && {
-              map: {
-                zoom: map.frame.zoom,
-                x: map.frame.x,
-                y: map.frame.y,
-                columns: map.frame.columns,
-                tiles,
-              },
-            }),
-          };
-        }
+        presentation = await storePresentationAssets(client, presentation, assets, cleanup);
         const files = new Map(attachments.map((file) => [file.id, file]));
         const references = replyFileReferences(text);
         const replacements: Array<{ start: number; end: number; artifact: Artifact }> = [];
@@ -3060,6 +3072,11 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       questionText && result.answerChoices
         ? answerChoicesSchema.parse(result.answerChoices)
         : undefined;
+    const questionPresentation =
+      questionText && result.presentation ? result.presentation : undefined;
+    const questionPresentationAssets = questionPresentation
+      ? await fetchPresentationAssets(questionPresentation)
+      : undefined;
     let questionAudio: GeneratedAudio | undefined;
     const speechText = (
       questionText && answerChoices
@@ -3150,6 +3167,14 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
               client,
             ),
           );
+        const storedPresentation = questionPresentationAssets
+          ? await storePresentationAssets(
+              client,
+              questionPresentation,
+              questionPresentationAssets,
+              [],
+            )
+          : undefined;
         const messageId = await insertAssistantMessage(
           client,
           ref,
@@ -3157,7 +3182,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
           shared.splice(0),
           undefined,
           result.replyToMessageId,
-          undefined,
+          storedPresentation,
           answerChoices,
           dependencies.analytics,
         );

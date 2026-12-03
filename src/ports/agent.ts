@@ -289,6 +289,7 @@ export interface RuntimeResult {
   waitingFor?: 'question' | 'approval' | 'credentials';
   message?: string;
   replyToMessageId?: string | null;
+  presentation?: Presentation;
   answerChoices?: AnswerChoices;
   handoffBrowserId?: string;
   result?: string;

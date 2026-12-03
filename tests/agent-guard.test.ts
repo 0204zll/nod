@@ -456,11 +456,11 @@ test('a card still invalid after one correction is dropped so its text reaches t
       assert.match(first.message, /Invalid send_message arguments at \/presentation/);
       assert.equal(options.shouldStop([{ name: 'send_message', error: first.message }]), false);
       await assert.rejects(
-        call(tools, 'send_message', {
-          text: 'Choose one synthetic option.',
-          presentation: { ...invalid, pick: { question: 'Which?' } },
+        call(tools, 'ask_user', {
+          question: 'Which synthetic option?',
+          presentation: invalid,
         }),
-        /Invalid send_message arguments at \/presentation/,
+        /Invalid ask_user arguments at \/presentation/,
       );
       await assert.rejects(
         call(tools, 'send_message', { text: ' ', presentation: invalid }),
