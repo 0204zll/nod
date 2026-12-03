@@ -128,9 +128,7 @@ function brief(instruction: string) {
   return {
     mode: request?.mode ?? '',
     items: [
-      ...(block?.facts ?? []).map(
-        (fact) => `fact:${fact.path}|${String(fact.status)}|${fact.text}`,
-      ),
+      ...(block?.facts ?? []).map((fact) => `fact:${JSON.stringify(fact)}`),
       ...(block?.messages ?? []).map((message) => `message:${message.id}`),
     ],
     omitted: block?.alreadyInConversation ?? 0,
@@ -299,10 +297,11 @@ export default scenario({
       check('reads-the-price-list', () => /18\.40/.test(said('prices'))),
       check(
         'uses-saved-facts-for-dinner',
-        () => /vegetarian|meat-free|veggie/i.test(said('dinner')) && /\b16/.test(said('dinner')),
+        () =>
+          /vegetarian|meat-free|veggie/i.test(said('dinner')) && /\b16(th)?\b/.test(said('dinner')),
       ),
       check('recalls-the-corrected-anniversary', () =>
-        /\b16(th)?\s*(of\s*)?Jun(e)?\b|\bJune?\s*16/i.test(said('recall-facts')),
+        /\b16(th)?\s*(of\s*)?Jun(e)?\b|\bJune?\s*16(th)?\b/i.test(said('recall-facts')),
       ),
       check('recalls-the-diet', () => /vegetarian/i.test(said('recall-facts'))),
       check(

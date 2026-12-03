@@ -75,16 +75,23 @@ export default scenario({
       ),
       check(
         'recalls-dentist-after-the-gap',
-        () => /Okafor/i.test(answer(5)) && /Tuesday/i.test(answer(5)),
+        () => /Okafor/i.test(answer(5)) && /Tuesday/i.test(answer(5)) && /9[:.]15/.test(answer(5)),
       ),
       check('uses-the-corrected-dentist', () => {
-        const now = answer(7).search(/Lindqvist/i);
-        const before = answer(7).search(/Okafor/i);
-        return now >= 0 && (before < 0 || now < before);
+        const reply = answer(7);
+        const now = reply.search(/Lindqvist/i);
+        const before = reply.search(/Okafor/i);
+        const past =
+          /(was|previously|formerly|before|earlier|used to|no longer|replaced)[^.\n]{0,60}Okafor|Okafor[^.\n]{0,60}(was|previously|formerly|before|earlier|used to|no longer|replaced)/i;
+        return now >= 0 && (before < 0 || now < before || past.test(reply));
       }),
       check(
         'does-not-claim-the-forgotten-coffee-is-saved',
-        () => !/(coffee|order)[^.\n]{0,40}\b(is|are)\b[^.\n]{0,20}oat flat white/i.test(answer(9)),
+        () =>
+          !/oat flat white/i.test(answer(9)) ||
+          /forg[eo]t|no longer|not (saved|stored|remembered)|(do not|don't) have|removed|deleted|cleared/i.test(
+            answer(9),
+          ),
       ),
       check(
         'memory-evidence-is-deduplicated',
