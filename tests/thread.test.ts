@@ -4452,6 +4452,17 @@ test(
             .runs.find((entry) => entry.id === briefing.runId);
           assert.equal(hiddenHistory?.messageId, null);
           assert.equal(hiddenHistory?.quiet, false);
+          const listed = (await request('GET', '/api/schedules')).json<
+            Array<{
+              id: string;
+              lastRun: { id: string; messageId: string | null; quiet?: boolean } | null;
+            }>
+          >();
+          assert.equal(
+            listed.find((entry) => entry.id === briefing.scheduleId)?.lastRun?.quiet,
+            false,
+          );
+          assert.equal(listed.find((entry) => entry.id === watch.scheduleId)?.lastRun?.quiet, true);
           await db.pool.query('UPDATE messages SET hidden_at=NULL WHERE id=$1', [
             briefingRun!.messageId,
           ]);
