@@ -531,11 +531,15 @@ function AuthenticatedApp({
     theme: session.settings!.theme,
     usageData: session.settings!.usageData,
     traces: session.capabilities.traces ? session.settings!.traces : undefined,
+    teamBotsNotified: session.settings!.teamBotsNotified,
+    teamBotsDismissed: session.settings!.teamBotsDismissed,
     saving,
     onSettings: openSettings,
     onTheme: (theme) => onAccountUpdate({ theme }),
     onUsageData: (usageData) => onAccountUpdate({ usageData }),
     onTraces: (traces) => onAccountUpdate({ traces }),
+    onTeamBotsNotify: () => onAccountUpdate({ teamBotsNotified: true }),
+    onTeamBotsDismiss: () => onAccountUpdate({ teamBotsDismissed: true }),
   };
   const allowed = path !== '/browser' || session.capabilities.developer;
   const payment = /^\/payments\/([^/]+)\/?$/.exec(path);

@@ -606,6 +606,20 @@ export const analyticsEvent = z.discriminatedUnion('event', [
         .strict(),
     })
     .strict(),
+  z
+    .object({
+      event: z.literal('team_bots_notify_requested'),
+      properties: z
+        .object({
+          connected_app_count: z.number().int().nonnegative().max(10_000).optional(),
+          schedule_count: z.number().int().nonnegative().max(10_000).optional(),
+          completed_task_count: z.number().int().nonnegative().max(100_000).optional(),
+          connected_channel_count: z.number().int().nonnegative().max(100).optional(),
+          active_days_bucket: z.enum(['0', '1-2', '3-6', '7-13', '14+']).optional(),
+        })
+        .strict(),
+    })
+    .strict(),
 ]);
 
 export type AnalyticsEvent = z.infer<typeof analyticsEvent>;

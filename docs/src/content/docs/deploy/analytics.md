@@ -55,13 +55,15 @@ Official Mac, Windows and Linux desktop releases label events as `production`. P
 
 The owner's sharing choice still applies. Nod disables IP geolocation. Ordinary events don't create PostHog person profiles. Submitting About you explicitly creates or updates a profile with fixed choices under the analytics ID while **Share usage data** is on. This happens whether or not you provide an email. The profile has `onboarding_profile_completed=true` and one property per question:
 
-| Person property           | Value                                                                |
-| ------------------------- | -------------------------------------------------------------------- |
-| `onboarding_scope`        | Fixed choice or `skipped`                                            |
-| `onboarding_roles`        | Array of fixed choices, `other` for a typed answer, or `['skipped']` |
-| `onboarding_who_for`      | Fixed choice, `skipped`, or `not_asked`                              |
-| `onboarding_company_size` | Fixed choice, `skipped`, or `not_asked`                              |
-| `onboarding_jobs`         | Array of fixed choices, `other` for a typed answer, or `['skipped']` |
+| Person property                 | Value                                                                |
+| ------------------------------- | -------------------------------------------------------------------- |
+| `onboarding_scope`              | Fixed choice or `skipped`                                            |
+| `onboarding_roles`              | Array of fixed choices, `other` for a typed answer, or `['skipped']` |
+| `onboarding_who_for`            | Fixed choice, `skipped`, or `not_asked`                              |
+| `onboarding_company_size`       | Fixed choice, `skipped`, or `not_asked`                              |
+| `onboarding_jobs`               | Array of fixed choices, `other` for a typed answer, or `['skipped']` |
+| `team_bots_notify_requested`    | `true` when the owner clicks Notify me on the More assistants card   |
+| `team_bots_notify_requested_at` | ISO timestamp of when Notify me was saved                            |
 
 With **Mostly personal life**, Nod still asks about occupation but skips who-for and company size. Both properties use `not_asked` in the event and on the person profile.
 
@@ -91,7 +93,7 @@ UI events add `surface` (`web` or `desktop`) and a normalized app `route`. Serve
 
 Browser SDK metadata can include the browser and OS names/versions, device type, screen and viewport dimensions, SDK name/version, event time/UUID, and pseudonymous session/window IDs. Native first-open, path, local-setup, WSL-install, and verified-server-connection events have their time and UUID but no browser session or window metadata. The public ingestion identifier is included for routing. This metadata doesn't contain the raw browser user-agent string or private Nod owner, thread, turn, or message IDs.
 
-The server SDK adds its name and version, event timestamp and UUID, and a constant server marker (`$is_server=true`). Ordinary events disable GeoIP lookup (`$geoip_disable=true`) and person-profile processing (`$process_person_profile=false`). Explicit `$set` calls add the fixed About you choices and, after separate consent, `email` and consent metadata under the analytics ID.
+The server SDK adds its name and version, event timestamp and UUID, and a constant server marker (`$is_server=true`). Ordinary events disable GeoIP lookup (`$geoip_disable=true`) and person-profile processing (`$process_person_profile=false`). Explicit `$set` calls add the fixed About you choices, `team_bots_notify_requested` when Notify me is saved, and, after separate consent, `email` and consent metadata under the analytics ID.
 
 Server events captured within a turn add a random analytics `run_id`, `work_type` (`immediate`, `scheduled`, or `background`), and `owner_requested`. Resumed work retains its originating execution mode. The separate `task_type` describes the request's purpose. UI presentation and artifact events don't include `run_id`. Private turn and message IDs are excluded.
 
@@ -148,6 +150,10 @@ Model `request_kind` separates `chat`, `task`, `observer`, `helper`, `compaction
 | `phone_offer_answered`                            | Answer to the offer shown after a new schedule is saved: `telegram`, `whatsapp` or `not_now`, and whether it came from chat or the schedule form. No schedule, turn, account or pairing details.                                                                                                                                                                                       |
 | `sleep_notice_viewed`                             | The desktop notice that schedules don't run while this computer is asleep or off came into view, and whether **Open at login** or **Keep this computer awake when plugged in** was off, both were on, or the settings couldn't be read. It doesn't say which setting was off, and has no schedule or time details.                                                                     |
 | `sleep_notice_answered`                           | Answer to that notice: `turn_on`, `not_now` or `ok`, with the same settings value. No schedule or time details.                                                                                                                                                                                                                                                                        |
+| `team_bots_card_viewed`                           | The More assistants coming soon card came into view, with fixed location (`sidebar`, `sidebar_popover`, or `mobile_menu`). No account or message content.                                                                                                                                                                                                                              |
+| `team_bots_notify_clicked`                        | Selection of Notify me on the More assistants coming soon card, with fixed location (`sidebar`, `sidebar_popover`, or `mobile_menu`). No email, account, or message content.                                                                                                                                                                                                           |
+| `team_bots_notify_requested`                      | First saved Notify me preference on the server, with bounded usage context (`connected_app_count`, `schedule_count`, `completed_task_count`, `connected_channel_count`, and `active_days_bucket`). Also sets `team_bots_notify_requested=true` and `team_bots_notify_requested_at` on the PostHog person profile. No email, names, or message content.                                 |
+| `team_bots_card_dismissed`                        | Dismissal of the More assistants coming soon card, with fixed location (`sidebar`, `sidebar_popover`, or `mobile_menu`). No account or message content.                                                                                                                                                                                                                                |
 | `model_selected`                                  | Provider, settings/onboarding entry, and whether the recommendation was chosen.                                                                                                                                                                                                                                                                                                        |
 | `ui_error`                                        | Fixed area and action, without error text.                                                                                                                                                                                                                                                                                                                                             |
 | `feedback_sent`                                   | Bug/feature/other category and attachment/report booleans, without feedback content.                                                                                                                                                                                                                                                                                                   |

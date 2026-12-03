@@ -126,6 +126,7 @@ type Row = {
   answered: boolean;
   question: string | null;
   question_message_id: string | null;
+  finish_message_id: string | null;
   handoff: boolean;
   model: ModelSelection | null;
   work: WorkKind | null;
@@ -211,6 +212,7 @@ export function createTasks(options: {
            COALESCE(${activeHandoffSql},false) AS handoff,
            COALESCE(q.text,CASE WHEN u.status='cancelled' THEN continuation.text END) AS question,
            COALESCE(q.id,CASE WHEN u.status='cancelled' THEN continuation.id END) AS question_message_id,
+           finished.id AS finish_message_id,
            t.model,CASE WHEN t.session_id=t.id THEN ${workKindSql('t', 'NULL')} END AS work,
            work_schedule.model AS schedule_model
          FROM ranked t LEFT JOIN turns u ON u.id=t.turn_id AND u.owner_id=t.owner_id
@@ -221,6 +223,12 @@ export function createTasks(options: {
          LEFT JOIN messages continuation ON continuation.id=t.continuation_message_id
            AND continuation.owner_id=t.owner_id AND continuation.thread_id=u.thread_id
            AND continuation.turn_id=u.id AND continuation.role='assistant' AND continuation.hidden_at IS NULL
+         LEFT JOIN LATERAL (SELECT m.id FROM messages m
+           LEFT JOIN turns mt ON mt.id=m.turn_id AND mt.owner_id=m.owner_id
+           WHERE t.state='done' AND m.owner_id=t.owner_id AND m.role='assistant' AND m.hidden_at IS NULL
+             AND m.id IS DISTINCT FROM t.message_id
+             AND (mt.session_id=t.session_id OR mt.task_id=t.id OR m.reply_to_message_id=t.message_id)
+           ORDER BY m.created_at DESC,m.id DESC LIMIT 1) finished ON true
          WHERE t.position<=100 OR t.source_message_id IN (
            SELECT requested.id FROM messages offer
            CROSS JOIN LATERAL jsonb_array_elements(offer.suggestions->'tasks') idea
@@ -252,6 +260,7 @@ export function createTasks(options: {
         status: value,
         question: value === 'needs_you' ? row.question : null,
         questionMessageId: value === 'needs_you' ? row.question_message_id : null,
+        finishMessageId: value === 'done' ? row.finish_message_id : null,
         ...(value === 'needs_you' && row.handoff ? { browserHandoff: true } : {}),
         waitingFor: open ? row.waiting_for : [],
         nextCheck:
