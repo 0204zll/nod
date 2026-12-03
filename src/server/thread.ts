@@ -446,8 +446,19 @@ export async function withTurnLock<T>(
       [turnId, ownerId],
     );
     signal?.throwIfAborted();
-    if (rows[0]?.status !== 'running' || rows[0]?.expired) throw turnStopped();
+    if (rows[0]?.status !== 'running') throw turnStopped();
     if (expectedFence !== undefined && rows[0].fence_token !== expectedFence) throw turnStopped();
+    if (rows[0].expired) {
+      if (expectedFence !== undefined && !stopping && running.get(turnId)?.signal === signal) {
+        await client.query(
+          `UPDATE turns SET lease_expires_at=now()+($3::bigint * interval '1 millisecond')
+           WHERE id=$1 AND owner_id=$2 AND status='running' AND fence_token=$4`,
+          [turnId, ownerId, turnLeaseMs, expectedFence],
+        );
+      } else {
+        throw turnStopped();
+      }
+    }
     return operation(client);
   };
   return database ? execute(database) : transaction(execute, pool, signal);
@@ -2342,6 +2353,8 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
   let failure: 'model' | 'offline' | 'unknown' = 'unknown';
   let modelFailure: ModelFailure = { kind: 'unknown' };
   let modelOutput = false;
+  let retrying = false;
+  let settledTurn = false;
   if (work)
     dependencies.analytics?.({
       event: 'turn_started',
@@ -2358,17 +2371,23 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
   if (stopping) controller.abort();
   let leaseLost = false;
   const renewLease = () => {
-    if (signal.aborted || stopping) return;
+    if (settledTurn || signal.aborted || stopping) return;
     void pool
       .query(
         `UPDATE turns SET lease_expires_at=now()+($3::bigint * interval '1 millisecond')
          WHERE id=$1 AND owner_id=$2 AND status='running'
-           AND (lease_expires_at IS NULL OR lease_expires_at>now())
-           AND ($4::integer IS NULL OR fence_token=$4)`,
+           AND (($4::integer IS NOT NULL AND fence_token=$4)
+             OR ($4::integer IS NULL AND (lease_expires_at IS NULL OR lease_expires_at>now())))`,
         [turnId, ownerId, turnLeaseMs, fenceToken ?? null],
       )
       .then(({ rowCount }) => {
-        if (!rowCount) {
+        if (
+          !rowCount &&
+          !settledTurn &&
+          !signal.aborted &&
+          !stopping &&
+          running.get(turnId) === controller
+        ) {
           leaseLost = true;
           abortTurns([turnId]);
         }
@@ -2876,6 +2895,20 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       } catch (error) {
         logFailure('schedule_cache_policy_failed', error, { threadId, turnId });
       }
+    const scheduledRun =
+      turn.source === 'schedule' ||
+      (Boolean(turn.background) &&
+        (work
+          ? work.work_type === 'scheduled'
+          : turn.session_id !== threadId &&
+            Boolean(
+              (
+                await pool.query(
+                  "SELECT 1 FROM turns WHERE id=$1 AND owner_id=$2 AND source='schedule'",
+                  [turn.session_id, ownerId],
+                )
+              ).rowCount,
+            )));
     if (routeError) throw routeError;
     const result = await dependencies.runTurn({
       threadId,
@@ -2884,6 +2917,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       resumed: turn.source === 'resume' || Boolean(turn.parent_turn_id),
       prompt: initialPrompt,
       background: turn.background,
+      ...(scheduledRun ? { scheduledRun: true } : {}),
       ...(scheduleCache ? { scheduleCache } : {}),
       ...(routed ? { model: routed.selection } : {}),
       channel: String(turn.channel).split(':')[0],
@@ -3342,6 +3376,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       );
       return;
     }
+    settledTurn = true;
     outcome = signal.aborted ? 'cancelled' : result.status;
     if (outcome === 'waiting_credentials') waitingReason = 'credentials';
     else if (outcome === 'waiting_user') waitingReason = result.waitingFor ?? 'question';
@@ -3413,12 +3448,15 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         },
       });
       const retryableReadOnly =
-        (failure === 'offline' || failure === 'model') &&
+        (failure === 'offline' ||
+          (failure === 'model' &&
+            ['rate_limited', 'timeout', 'unavailable', 'unknown'].includes(modelFailure.kind))) &&
         !replyCommitted &&
         !taskStarted &&
         ownerMessageIds.length <= 1 &&
         !(error instanceof ContextLimitError) &&
         !(error instanceof OutputLimitError) &&
+        !modelOutput &&
         Number(turn.retry_count ?? 0) < maxReadOnlyRetries;
       if (retryableReadOnly) {
         const requeued = await transaction(async (client) => {
@@ -3449,11 +3487,13 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
           return true;
         }, pool).catch(() => false);
         if (requeued) {
-          outcome = 'interrupted';
+          settledTurn = true;
+          retrying = true;
           refresh();
           return;
         }
       }
+      settledTurn = true;
       await failTurn(turnId, dependencies.present, text, {
         failure,
         expected:
@@ -3469,6 +3509,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       });
     }
   } finally {
+    settledTurn = true;
     clearInterval(leaseTimer);
     clearTimeout(wallClockTimer);
     if (signal.aborted && !stopping && !timedOut && !leaseLost)
@@ -3482,7 +3523,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
           if (rowCount) refresh();
         })
         .catch((error: unknown) => logFailure('turn_cancellation_failed', error));
-    if (work)
+    if (work && !retrying)
       dependencies.analytics?.({
         event: 'turn_completed',
         properties: {

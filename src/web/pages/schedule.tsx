@@ -384,7 +384,12 @@ function ScheduleRunLine({
             const failure = run.error ? describeModelFailure(run.error) : undefined;
             return failure
               ? `${failure.title} — ${failure.guidance}`
-              : (run.error ?? run.messagePreview ?? run.observation?.summary ?? '');
+              : (run.error ??
+                  run.messagePreview ??
+                  run.observation?.summary ??
+                  (run.status === 'succeeded' && !run.attachmentMessageId
+                    ? 'Checked — nothing to send'
+                    : ''));
           })()}
         </span>
         <span className="schedule-run-cost">
@@ -462,10 +467,15 @@ function ScheduleRunDetail({
           </a>
         </p>
       )}
-      {text.trim() && (
+      {text.trim() ? (
         <div className="schedule-run-text">
           <MessageText text={text} />
         </div>
+      ) : (
+        run.status === 'succeeded' &&
+        !run.error &&
+        !run.observation &&
+        !run.attachmentMessageId && <p className="saved-plan-note">Checked — nothing to send.</p>
       )}
       {run.attachmentMessageId && (
         <Button

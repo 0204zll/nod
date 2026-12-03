@@ -433,8 +433,13 @@ export function createAgentRuntime(dependencies: {
 
     const coordinator = !context.taskContext && !context.background && !context.proactivity;
     let taskResult = '';
+    let finalText = '';
+    let scheduleObserved = false;
     let screened = false;
     const speaks = !context.proactivity && (!context.background || Boolean(context.taskContext));
+    const isQuietScheduleSignal = (value: string) =>
+      /^\s*`?NO_REPLY`?(?:\b|$)/i.test(value) ||
+      (value.trim().length <= 200 && /\bNO_REPLY\b/.test(value));
     const stripToolMarkup = (text: string) =>
       text
         .replace(/<invoke\b[\s\S]*?(?:<\/invoke>|$)/gi, '')
@@ -1147,6 +1152,7 @@ export function createAgentRuntime(dependencies: {
           manage: async (action: string, args: Record<string, unknown>) => {
             const result = await context.manage(action, args, admissions.getStore()?.admit);
             signal.throwIfAborted();
+            if (action === 'schedule_record_observation') scheduleObserved = true;
             if (action === 'memory_forget' || action === 'memory_control')
               context.memoryBrief = undefined;
             return result;
@@ -1624,6 +1630,7 @@ export function createAgentRuntime(dependencies: {
             modelError = undefined;
             modelIncomplete = undefined;
             if (context.taskContext) taskResult = event.text;
+            finalText = event.text;
             answered ||= Boolean(event.text.trim());
           }
           if (stopped || !speaks) return;
@@ -1684,6 +1691,36 @@ export function createAgentRuntime(dependencies: {
             prompt: context.audioCaption ?? context.prompt,
           }
         : requestContext;
+      const paused = () =>
+        `Paused at the ${dollars(context.checkIn!.budgetUsd)} check-in. Reply to keep going.`;
+      const settlePrompt = async () => {
+        await pendingReplies;
+        signal.throwIfAborted();
+        const toolFailure = progress.failure(dependencies.redactError ?? String);
+        if (toolFailure) throw toolFailure;
+        if (modelError)
+          throw Object.assign(
+            new (contextExhausted ? ContextLimitError : ModelRequestError)(
+              `The model request failed: ${(dependencies.redactError ?? String)(modelError)}`,
+            ),
+            { failure: modelFailure },
+          );
+        if (modelIncomplete === 'context' && status === 'succeeded')
+          throw new ContextLimitError(
+            `The model response was cut off because its context is full. Choose a model with a larger context in ${appPages['/settings/models']}.`,
+          );
+        if (modelIncomplete && status === 'succeeded')
+          throw new OutputLimitError(
+            `The model response was cut off at its output limit. Say continue to pick up where it stopped, or choose a model with a larger output limit in ${appPages['/settings/models']}.`,
+          );
+        if (stopped && status === 'succeeded') throw new Error('The turn was stopped.');
+        if (status === 'succeeded' && (context.proactivity ? overBudget() : checkInStopped)) {
+          status = 'waiting_user';
+          waitingFor = 'question';
+          waitingMessage = paused();
+          waitingReplyTo = undefined;
+        }
+      };
       await session!.prompt(
         audio
           ? instruct(firstInstruction(nativeContext, resumed && !compact, omitted, analysis))
@@ -1692,35 +1729,42 @@ export function createAgentRuntime(dependencies: {
         audio,
         audio ? undefined : (observer?.stable ?? scheduled?.stable),
       );
-      await pendingReplies;
-      signal.throwIfAborted();
-      const toolFailure = progress.failure(dependencies.redactError ?? String);
-      if (toolFailure) throw toolFailure;
-      const paused = () =>
-        `Paused at the ${dollars(context.checkIn!.budgetUsd)} check-in. Reply to keep going.`;
-      if (modelError)
-        throw Object.assign(
-          new (contextExhausted ? ContextLimitError : ModelRequestError)(
-            `The model request failed: ${(dependencies.redactError ?? String)(modelError)}`,
-          ),
-          { failure: modelFailure },
-        );
-      if (modelIncomplete === 'context' && status === 'succeeded')
-        throw new ContextLimitError(
-          `The model response was cut off because its context is full. Choose a model with a larger context in ${appPages['/settings/models']}.`,
-        );
-      if (modelIncomplete && status === 'succeeded')
-        throw new OutputLimitError(
-          `The model response was cut off at its output limit. Say continue to pick up where it stopped, or choose a model with a larger output limit in ${appPages['/settings/models']}.`,
-        );
-      if (stopped && status === 'succeeded') throw new Error('The turn was stopped.');
-      if (status === 'succeeded' && (context.proactivity ? overBudget() : checkInStopped)) {
-        status = 'waiting_user';
-        waitingFor = 'question';
-        waitingMessage = paused();
-        waitingReplyTo = undefined;
+      await settlePrompt();
+      if (
+        context.scheduledRun &&
+        !context.proactivity &&
+        !speaks &&
+        status === 'succeeded' &&
+        !stopped &&
+        !reported
+      ) {
+        const undelivered = finalText.trim();
+        if (undelivered && !isQuietScheduleSignal(undelivered)) {
+          finalText = '';
+          answered = false;
+          await session!.prompt(
+            instruct(
+              'You ended this scheduled run with plain text instead of calling send_message, so nothing was sent to the owner.\nIf this schedule asks for a delivery in every run (such as a briefing, digest, reminder or report) or found an alert, useful result or blocker the owner asked for, call send_message now with the complete message for the owner, or ask_user when blocked on a necessary question. Otherwise—when this is a watch, check-in or background action with nothing to send—reply with NO_REPLY and call no tools.',
+            ),
+            [],
+            undefined,
+            observer?.stable ?? scheduled?.stable,
+          );
+          await settlePrompt();
+          if (status === 'succeeded' && !stopped && !reported && !scheduleObserved) {
+            const retryText = finalText.trim();
+            if (retryText && !isQuietScheduleSignal(retryText)) await deliverReply(retryText);
+          }
+        }
       }
-      if (!context.proactivity && status === 'succeeded' && !answered && !reported && lastNote)
+      if (
+        !context.proactivity &&
+        !context.scheduledRun &&
+        status === 'succeeded' &&
+        !answered &&
+        !reported &&
+        lastNote
+      )
         await deliverReply(lastNote);
       const result =
         context.taskContext && taskResult && taskResult.trim() !== lastReply

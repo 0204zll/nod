@@ -4291,6 +4291,237 @@ test(
       });
 
       await t.test(
+        'scheduled runs deliver plain-text briefings, keep watch checks quiet, and survive transient retries and sleep lease expiry without interrupted telemetry',
+        async (t) => {
+          await waitFor(settledThread);
+          const created: string[] = [];
+          const previousObserver = inspectObserver;
+          const scheduleRuntime = createAgentRuntime({
+            agent: {
+              open: async (input) => ({
+                resumed: false,
+                abort() {},
+                dispose() {},
+                async prompt(instruction) {
+                  if (instruction.includes('plain-text-briefing-fixture')) {
+                    input.onEvent({ type: 'message_start' });
+                    input.onEvent({
+                      type: 'text_delta',
+                      text: 'Synthetic morning briefing: two items due today.',
+                    });
+                    input.onEvent({
+                      type: 'final',
+                      text: 'Synthetic morning briefing: two items due today.',
+                    });
+                    input.onEvent({ type: 'message_end', status: 'succeeded' });
+                    return;
+                  }
+                  if (instruction.includes('You ended this scheduled run with plain text')) {
+                    input.onEvent({ type: 'message_start' });
+                    input.onEvent({
+                      type: 'text_delta',
+                      text: 'Synthetic morning briefing: two items due today.',
+                    });
+                    input.onEvent({
+                      type: 'final',
+                      text: 'Synthetic morning briefing: two items due today.',
+                    });
+                    input.onEvent({ type: 'message_end', status: 'succeeded' });
+                    return;
+                  }
+                  input.onEvent({ type: 'message_start' });
+                  input.onEvent({ type: 'final', text: 'NO_REPLY' });
+                  input.onEvent({ type: 'message_end', status: 'succeeded' });
+                },
+              }),
+              dispose() {},
+            },
+            computer: fakeComputer(),
+            workspace: fakeWorkspace(),
+          });
+          t.after(async () => {
+            inspectObserver = previousObserver;
+            await scheduleRuntime.dispose();
+            await db.pool.query('DELETE FROM schedule_runs WHERE schedule_id=ANY($1::uuid[])', [
+              created,
+            ]);
+            await db.pool.query('DELETE FROM schedules WHERE id=ANY($1::uuid[])', [created]);
+          });
+
+          const enqueueScheduled = async (title: string, prompt: string) =>
+            transaction(async (client) => {
+              const scheduleId = randomUUID();
+              const runId = randomUUID();
+              created.push(scheduleId);
+              await client.query(
+                `INSERT INTO schedules(id,owner_id,title,prompt,cron,time_zone,next_run_at)
+                 VALUES($1,$2,$3,$4,'0 8 * * *','Europe/Lisbon',now()+interval '1 day')`,
+                [scheduleId, ownerId, title, prompt],
+              );
+              const turnId = await thread.enqueueTurn(prompt, {
+                source: 'schedule',
+                sourceId: `schedule:${scheduleId}:${randomUUID()}`,
+                background: true,
+                client,
+              });
+              await client.query(
+                `INSERT INTO schedule_runs(id,owner_id,schedule_id,schedule_revision,job_id,title,turn_id,scheduled_for,time_zone)
+                 VALUES($1,$2,$3,0,$4,$5,$6,now(),'Europe/Lisbon')`,
+                [runId, ownerId, scheduleId, randomUUID(), title, turnId],
+              );
+              return { scheduleId, runId, turnId };
+            }, db.pool);
+
+          let transientAttempts = 0;
+          let sleepEntered!: () => void;
+          const enteredSleep = new Promise<void>((resolve) => {
+            sleepEntered = resolve;
+          });
+          let wakeSleep!: () => void;
+          const releaseSleep = new Promise<void>((resolve) => {
+            wakeSleep = resolve;
+          });
+
+          inspectObserver = async (context) => {
+            if (
+              context.prompt === 'plain-text-briefing-fixture' ||
+              context.prompt === 'quiet-watch-schedule-fixture'
+            ) {
+              assert.equal(context.scheduledRun, true);
+              return scheduleRuntime.runTurn(context);
+            }
+            if (context.prompt === 'transient-schedule-retry-fixture') {
+              transientAttempts++;
+              if (transientAttempts === 1)
+                throw Object.assign(new ModelRequestError('Synthetic upstream 429'), {
+                  failure: { kind: 'rate_limited', status: 429 },
+                });
+              await context.reply('Synthetic briefing after transient retry.');
+              return { status: 'succeeded' };
+            }
+            if (context.prompt === 'quota-schedule-no-retry-fixture')
+              throw Object.assign(new ModelRequestError('Synthetic quota exhausted'), {
+                failure: { kind: 'quota_exhausted', status: 429 },
+              });
+            if (context.prompt === 'sleep-wake-schedule-fixture') {
+              sleepEntered();
+              await releaseSleep;
+              await context.reply('Synthetic briefing delivered after wake.');
+              return { status: 'succeeded' };
+            }
+            return undefined;
+          };
+
+          const briefing = await enqueueScheduled(
+            'Morning briefing',
+            'plain-text-briefing-fixture',
+          );
+          const watch = await enqueueScheduled('Quiet watch', 'quiet-watch-schedule-fixture');
+          await waitFor(settled(briefing.turnId));
+          await waitFor(settled(watch.turnId));
+          const historyResponse = await request('GET', '/api/schedule-runs?limit=20');
+          assert.equal(historyResponse.statusCode, 200, historyResponse.body);
+          const historyRuns = historyResponse.json<{
+            runs: Array<{
+              id: string;
+              status: string;
+              messageId: string | null;
+              messagePreview: string | null;
+              messageText: string | null;
+            }>;
+          }>().runs;
+          const briefingRun = historyRuns.find((entry) => entry.id === briefing.runId);
+          assert.equal(briefingRun?.status, 'succeeded');
+          assert.ok(briefingRun?.messageId);
+          assert.equal(
+            briefingRun?.messageText,
+            'Synthetic morning briefing: two items due today.',
+          );
+          const watchRun = historyRuns.find((entry) => entry.id === watch.runId);
+          assert.equal(watchRun?.status, 'succeeded');
+          assert.equal(watchRun?.messageId, null);
+          assert.equal(watchRun?.messageText, null);
+
+          const beforeAnalytics = analyticsEvents.length;
+          const retried = await enqueueScheduled(
+            'Transient retry briefing',
+            'transient-schedule-retry-fixture',
+          );
+          await waitFor(settled(retried.turnId));
+          assert.equal(transientAttempts, 2);
+          assert.equal(await turnStatus(retried.turnId), 'succeeded');
+          assert.equal(
+            (await db.pool.query('SELECT retry_count FROM turns WHERE id=$1', [retried.turnId]))
+              .rows[0]?.retry_count,
+            1,
+          );
+          const retryWindowEvents = analyticsEvents
+            .slice(beforeAnalytics)
+            .filter(
+              (event) =>
+                event.event === 'turn_completed' && event.properties.work_type === 'scheduled',
+            );
+          assert.equal(
+            retryWindowEvents.some((event) => event.properties.outcome === 'interrupted'),
+            false,
+          );
+          assert.equal(
+            retryWindowEvents.find(
+              (event) => event.properties.run_id === analyticsRuns.get(retried.turnId),
+            )?.properties.outcome,
+            'succeeded',
+          );
+
+          const quota = await enqueueScheduled(
+            'Quota exhausted schedule',
+            'quota-schedule-no-retry-fixture',
+          );
+          await waitFor(settled(quota.turnId));
+          assert.equal(await turnStatus(quota.turnId), 'failed');
+          assert.equal(
+            (await db.pool.query('SELECT retry_count FROM turns WHERE id=$1', [quota.turnId]))
+              .rows[0]?.retry_count,
+            0,
+          );
+
+          const sleeping = await enqueueScheduled(
+            'Sleep wake schedule',
+            'sleep-wake-schedule-fixture',
+          );
+          await enteredSleep;
+          const orphanTurnId = randomUUID();
+          await db.pool.query(
+            `INSERT INTO turns(id,owner_id,thread_id,session_id,source,prompt,status,background,started_at,lease_expires_at,fence_token)
+             VALUES($1,$2,$3,$1,'schedule','orphan-crashed-turn','running',true,now()-interval '5 minutes',now()-interval '2 minutes',1)`,
+            [orphanTurnId, ownerId, threadId],
+          );
+          const swept = await thread.sweepExpiredTurns({ present: presentInterruption });
+          assert.equal(swept, 1);
+          assert.equal(await turnStatus(orphanTurnId), 'failed');
+          assert.equal(await turnStatus(sleeping.turnId), 'running');
+          await db.pool.query(
+            "UPDATE turns SET lease_expires_at=now()-interval '2 minutes' WHERE id=$1",
+            [sleeping.turnId],
+          );
+          wakeSleep();
+          await waitFor(settled(sleeping.turnId));
+          assert.equal(await turnStatus(sleeping.turnId), 'succeeded');
+          assert.deepEqual(
+            (
+              await db.pool.query(
+                "SELECT text FROM messages WHERE turn_id=$1 AND role='assistant'",
+                [sleeping.turnId],
+              )
+            ).rows.map((row) => row.text),
+            ['Synthetic briefing delivered after wake.'],
+          );
+          await db.pool.query('DELETE FROM turn_events WHERE turn_id=$1', [orphanTurnId]);
+          await db.pool.query('DELETE FROM messages WHERE turn_id=$1', [orphanTurnId]);
+          await db.pool.query('DELETE FROM turns WHERE id=$1', [orphanTurnId]);
+        },
+      );
+
+      await t.test(
         'an uploaded attachment stays in the thread workspace for later turns',
         async () => {
           const form = new FormData();

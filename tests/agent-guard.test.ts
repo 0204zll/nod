@@ -4089,3 +4089,146 @@ test('delegated tool failure limits do not stop the parent or carry into another
   assert.equal(children, 2);
   assert.equal(result.result.status, 'succeeded');
 });
+
+test('scheduled runs never drop substantive plain text and keep conditional watch checks quiet', async () => {
+  let nudgePrompts = 0;
+  const nudged = await fixture(
+    async (tools, emit, _options, request) => {
+      nudgePrompts++;
+      if (nudgePrompts === 1) {
+        emit({ type: 'message_start' });
+        emit({ type: 'text_delta', text: 'Synthetic morning briefing: three calendar items.' });
+        emit({ type: 'final', text: 'Synthetic morning briefing: three calendar items.' });
+        emit({ type: 'message_end', status: 'succeeded' });
+        return;
+      }
+      assert.match(request, /send_message/);
+      assert.match(request, /NO_REPLY/);
+      await call(tools, 'send_message', {
+        text: 'Synthetic morning briefing: three calendar items.',
+      });
+      emit({ type: 'message_start' });
+      emit({ type: 'final', text: '' });
+      emit({ type: 'message_end', status: 'succeeded' });
+    },
+    { background: true, scheduledRun: true },
+  );
+  assert.equal(nudgePrompts, 2);
+  assert.equal(nudged.result.status, 'succeeded');
+  assert.deepEqual(nudged.replies, ['Synthetic morning briefing: three calendar items.']);
+
+  let fallbackPrompts = 0;
+  const fallback = await fixture(
+    async (_tools, emit) => {
+      fallbackPrompts++;
+      const text = 'Synthetic daily digest delivered even when the model emits plain text twice.';
+      emit({ type: 'message_start' });
+      emit({ type: 'text_delta', text });
+      emit({ type: 'final', text });
+      emit({ type: 'message_end', status: 'succeeded' });
+    },
+    { background: true, scheduledRun: true },
+  );
+  assert.equal(fallbackPrompts, 2);
+  assert.equal(fallback.result.status, 'succeeded');
+  assert.deepEqual(fallback.replies, [
+    'Synthetic daily digest delivered even when the model emits plain text twice.',
+  ]);
+
+  let silentToolPrompts = 0;
+  const silentToolCheck = await fixture(
+    async (tools, emit) => {
+      silentToolPrompts++;
+      emit({ type: 'message_start' });
+      emit({ type: 'text_delta', text: 'Checking synthetic inbox before reading messages.' });
+      emit({ type: 'message_end', beforeTool: 'apps' });
+      await call(tools, 'apps', { action: 'CALENDAR_LIST_EVENTS', args: {} });
+      emit({ type: 'message_start' });
+      emit({ type: 'final', text: '' });
+      emit({ type: 'message_end', status: 'succeeded' });
+    },
+    { background: true, scheduledRun: true },
+  );
+  assert.equal(silentToolPrompts, 1);
+  assert.deepEqual(silentToolCheck.replies, []);
+
+  let quietPrompts = 0;
+  const quiet = await fixture(
+    async (_tools, emit) => {
+      quietPrompts++;
+      emit({ type: 'message_start' });
+      emit({
+        type: 'final',
+        text: `NO_REPLY — ${'checked synthetic sources with nothing new to report '.repeat(5)}`,
+      });
+      emit({ type: 'message_end', status: 'succeeded' });
+    },
+    { background: true, scheduledRun: true },
+  );
+  assert.equal(quietPrompts, 1);
+  assert.deepEqual(quiet.replies, []);
+
+  let watchNudgePrompts = 0;
+  const watchConfirmedQuiet = await fixture(
+    async (_tools, emit) => {
+      watchNudgePrompts++;
+      emit({ type: 'message_start' });
+      emit({
+        type: 'final',
+        text: watchNudgePrompts === 1 ? 'Checked synthetic inbox; no matching alert.' : 'NO_REPLY',
+      });
+      emit({ type: 'message_end', status: 'succeeded' });
+    },
+    { background: true, scheduledRun: true },
+  );
+  assert.equal(watchNudgePrompts, 2);
+  assert.deepEqual(watchConfirmedQuiet.replies, []);
+
+  let observedPrompts = 0;
+  const observedWatch = await fixture(
+    async (tools, emit) => {
+      observedPrompts++;
+      if (observedPrompts === 1) {
+        await call(tools, 'nod', {
+          action: 'schedule_record_observation',
+          args: {
+            status: 'verified',
+            sourceUrl: 'https://example.test/feed',
+            value: '0',
+            summary: 'No new items in synthetic feed.',
+          },
+        });
+      }
+      emit({ type: 'message_start' });
+      emit({ type: 'final', text: 'Recorded observation; threshold not met.' });
+      emit({ type: 'message_end', status: 'succeeded' });
+    },
+    { background: true, scheduledRun: true },
+  );
+  assert.equal(observedPrompts, 2);
+  assert.deepEqual(observedWatch.replies, []);
+
+  let sharedFilePrompts = 0;
+  const sharedFileRun = await fixture(
+    async (tools, emit) => {
+      sharedFilePrompts++;
+      await call(tools, 'share_file', { path: 'synthetic-report.md' });
+      emit({ type: 'message_start' });
+      emit({ type: 'final', text: '' });
+      emit({ type: 'message_end', status: 'succeeded' });
+    },
+    {
+      background: true,
+      scheduledRun: true,
+      publish: async () => ({
+        id: randomUUID(),
+        name: 'synthetic-report.md',
+        mimeType: 'text/markdown',
+        size: 32,
+        url: '/api/artifacts/synthetic-report',
+      }),
+    },
+  );
+  assert.equal(sharedFilePrompts, 1);
+  assert.deepEqual(sharedFileRun.replies, []);
+});
