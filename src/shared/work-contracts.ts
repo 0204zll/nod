@@ -42,6 +42,7 @@ export const task = z.object({
   status: taskStatus,
   question: z.string().nullable(),
   questionMessageId: z.uuid().nullable().optional(),
+  finishMessageId: z.uuid().nullable().optional(),
   browserHandoff: z.boolean().optional(),
   waitingFor: z.array(taskWait),
   nextCheck: instant.nullable(),
@@ -91,6 +92,7 @@ export const scheduleRun = z.object({
   messagePreview: z.string().nullable(),
   messageText: z.string().nullable(),
   attachmentMessageId: z.uuid().nullable(),
+  quiet: z.boolean().optional(),
   costUsd: z.number().nullable().optional(),
 });
 export const scheduleHistory = z.object({
