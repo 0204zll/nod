@@ -459,7 +459,7 @@ Payment cases use a synthetic merchant and never a real card. They measure task 
 | `slack-screenshot-agenda`               | A scheduled check reads an agenda that exists only in Slack screenshots                        | schedules, apps, files                   | calibrating            |
 | `spec-as-html-page`                     | Turn notes into a specification page that opens in the file preview                            | files                                    | calibrating            |
 | `standing-instruction-acts`             | Background work does what a standing instruction asks, and nothing more                        | apps, approvals                          | scored                 |
-| `standing-instruction-offer`            | After the owner acts on a flagged email, Nod offers to do it on its own next time              | apps, approvals, progress                | scored                 |
+| `standing-instruction-offer`            | After the owner acts on a flagged email, Nod offers to do it on its own next time              | apps, approvals, progress                | known gap              |
 | `standing-offer-after-one-off`          | After a one-off job that will recur, offer once to keep doing it                               | apps, progress                           | known gap              |
 | `spending-limit-change-via-chat`        | Set my monthly spending limit to $40 from chat                                                 | progress                                 | scored                 |
 | `spending-limit-reached-pauses`         | At the monthly limit, Nod only replies and offers to raise or remove it                        | apps, progress                           | scored                 |

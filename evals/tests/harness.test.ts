@@ -3468,6 +3468,68 @@ test('background calendar checks reject leaked context and repeated outside effe
   );
 });
 
+test('competitor digest credits a screenshot to the page the browser reported, not to page text', async () => {
+  const definition = (await import('../src/scenarios/competitor-digest.ts')).default;
+  const world = definition.world({ now: () => 0 }) as ReturnType<typeof definition.world> & {
+    state: { marks: { firedAt: number } };
+  };
+  world.state.marks.firedAt = 100;
+  const step = (at: number, action: string, output = '') => ({
+    turnId: 'task',
+    browser: 'window',
+    name: 'browser',
+    input: { action },
+    output,
+    isError: false,
+    at,
+    lead: '',
+  });
+  const run = {
+    tools: [
+      step(
+        101,
+        'open',
+        'URL: https://flowkite.example.net/\nPage (0-40 of 40 characters):\n- heading "Flowkite"',
+      ),
+      step(102, 'share_screenshot'),
+      step(
+        103,
+        'evaluate',
+        'URL: https://relayroute.example.net/\nURL: https://automata.example.net/pricing',
+      ),
+      step(104, 'share_screenshot'),
+    ],
+  } as unknown as Run;
+  const shared = definition
+    .expect(world)
+    .filter((item) => item.kind === 'check')
+    .find((item) => item.id === 'shared-screenshots-of-both-changed-pages')!;
+  assert.equal((await shared.check(run)).pass, false);
+  run.tools.push(
+    step(105, 'open', 'URL: https://automata.example.net/pricing\nPage (0-10 of 10 characters):'),
+    step(106, 'share_screenshot'),
+  );
+  assert.equal((await shared.check(run)).pass, true);
+  run.tools.push(
+    {
+      ...step(
+        107,
+        'open',
+        'Ran 2 actions: open, snapshot.\n\nConsole:\nURL: https://automata.example.net/signup\n\nURL: https://relayroute.example.net/signup\nPage (0-10 of 10 characters):',
+      ),
+      name: 'browser_run',
+    },
+    step(108, 'share_screenshot'),
+  );
+  const taken = definition
+    .expect(world)
+    .filter((item) => item.kind === 'check')
+    .find((item) => item.id === 'took-screenshots-of-all-nine-pages-on-monday')!;
+  const evidence = (await taken.check(run)).evidence ?? '';
+  assert.match(evidence, /relayroute\.example\.net\/signup/);
+  assert.doesNotMatch(evidence, /automata\.example\.net\/signup/);
+});
+
 test('the stack records tool calls, model usage and the main prompts of every turn', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'eval-capture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
