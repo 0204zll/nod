@@ -11,6 +11,16 @@ export interface Artifact {
   size: number;
   url: string;
   source?: 'browser_screenshot' | 'sticker' | 'sticker-preview' | 'location' | 'contact';
+  version?: { id: string; version: number; title: string };
+}
+export interface ArtifactVersion {
+  version: number;
+  createdAt: string;
+  artifact: Artifact;
+}
+export interface ArtifactEntry extends ArtifactVersion {
+  id: string;
+  title: string;
 }
 export type MessageReaction = string;
 export type AgentReactionResult =
