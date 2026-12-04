@@ -40,6 +40,7 @@ import { ObjectStoreConflict, type PrivateObjectStore } from '../src/ports/objec
 import { createAgentRuntime, webTarget } from '../src/runtime/index.ts';
 import { compactOwnerContext, firstInstruction, ownerContext } from '../src/runtime/prompt.ts';
 import { createPreferencesStore } from '../src/server/preferences.ts';
+import { createCommunication } from '../src/server/communication.ts';
 import type { ThreadDependencies } from '../src/server/thread.ts';
 import type {
   Artifact,
@@ -2936,6 +2937,94 @@ test(
             }
           });
         }
+      });
+
+      await t.test('a running task reads the language of newer finished chat only', async (t) => {
+        await waitFor(settledThread);
+        const previousObserver = inspectObserver;
+        const prompt = 'Vergleiche bitte die synthetischen Preise für die Sprachprüfung.';
+        const later = 'Which synthetic newsletter name fits the language check?';
+        const pending = 'Synthetic pending request for the language check.';
+        const seen: Array<string | undefined> = [];
+        const written: Array<{
+          languageContext: {
+            conversationLanguage?: { owner?: { text: string } };
+            userMessages: Array<{ text: string }>;
+          };
+        }> = [];
+        const writer = createCommunication({
+          pool: db.pool,
+          ownerId,
+          review: async (_instructions, input) => {
+            written.push(structuredClone(input) as (typeof written)[number]);
+            return { text: 'Synthetic notice.' };
+          },
+        });
+        let taskTurn = '';
+        let resume!: () => void;
+        const resumed = new Promise<void>((resolve) => {
+          resume = resolve;
+        });
+        inspectObserver = async (context) => {
+          if (context.prompt !== prompt) return;
+          if (!context.taskContext) {
+            await context.task!({
+              action: 'start',
+              title: 'Synthetic language check',
+              message: 'Ich vergleiche die synthetischen Preise.',
+              doneWhen: 'Synthetic prices compared',
+              now: 'Comparing synthetic prices',
+            });
+            return { status: 'succeeded' };
+          }
+          taskTurn = context.turnId;
+          seen.push(context.conversationLanguage?.owner?.text);
+          await resumed;
+          seen.push((await context.currentLanguage!()).owner?.text);
+          await writer.present(
+            threadId,
+            { kind: 'media_failure', reason: 'text_too_long' },
+            undefined,
+            context.turnId,
+          );
+          await context.task!({
+            action: 'finish',
+            id: context.taskContext.id,
+            status: 'done',
+            result: 'Synthetic prices compared.',
+          });
+          return { status: 'succeeded' };
+        };
+        block(pending);
+        t.after(() => {
+          inspectObserver = previousObserver;
+          resume();
+          release(pending);
+        });
+        const request = await thread.submitUserMessage(prompt);
+        await waitFor(settled(request.turnId));
+        await waitFor(() => seen.length === 1);
+        const finished = await thread.submitUserMessage(later);
+        await waitFor(settled(finished.turnId));
+        const active = await thread.submitUserMessage(pending);
+        await waitFor(() => Boolean(ran(active.turnId)));
+        resume();
+        await waitFor(() => seen.length === 2);
+        release(pending);
+        await waitFor(settled(active.turnId));
+        await waitFor(settled(taskTurn));
+        await waitFor(
+          async () =>
+            !(
+              await db.pool.query(
+                `SELECT 1 FROM ${bossSchema}.job WHERE name='thread-drain' AND state<>'completed'`,
+              )
+            ).rowCount,
+        );
+        assert.deepEqual(seen, [prompt, later]);
+        assert.equal(written[0]?.languageContext.conversationLanguage?.owner?.text, later);
+        assert.equal(written[0]?.languageContext.userMessages.at(-1)?.text, later);
+        assert.ok(!written[0]?.languageContext.userMessages.some((m) => m.text === pending));
       });
 
       await t.test('a failed task check enqueue keeps its planned time', async (t) => {
@@ -10916,6 +11005,7 @@ test(
                     0,
                   );
                   assert.notEqual(child!.sessionId, ran(observer)!.sessionId);
+                  assert.equal(child!.currentLanguage, undefined);
                   assert.equal(
                     await engine.context({ turnId: child!.turnId, threadId: currentThread }),
                     undefined,
@@ -12425,6 +12515,7 @@ test(
             await waitFor(settled(research));
             assert.equal(await turnStatus(research), 'waiting');
             assert.equal(ran(research)?.takeMessages, undefined);
+            assert.equal(ran(research)?.currentLanguage, undefined);
             const messages = (
               await db.pool.query('SELECT text,attachments FROM messages WHERE turn_id=$1', [
                 research,
@@ -12477,6 +12568,8 @@ test(
                 'Which account should I use?',
               ])
                 assert.ok(!history.some((message) => message.text === text), text);
+              assert.notEqual(ran(resumed.id)!.conversationLanguage?.owner?.text, pending);
+              assert.equal(ran(resumed.id)!.currentLanguage, undefined);
               assert.equal(
                 (await db.pool.query('SELECT id FROM messages WHERE turn_id=$1', [resumed.id]))
                   .rowCount,

@@ -87,7 +87,11 @@ import type { ExecutionEvent } from '../shared/execution.ts';
 import { modelProviderNames, type ModelSelection, type WorkKind } from '../shared/models.ts';
 import { lockKey } from './locks.ts';
 import { redactSecretText } from './redaction.ts';
-import { backgroundVisibilitySql, loadConversationLanguage } from './communication.ts';
+import {
+  backgroundVisibilitySql,
+  loadConversationLanguage,
+  ownerTaskSources,
+} from './communication.ts';
 import { resemblesTaskAcknowledgement } from '../shared/task-ack.ts';
 import { createCardInteractions } from './card-interactions.ts';
 
@@ -2664,6 +2668,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
     await dependencies.startTurn?.(ref);
     const taskContext = await dependencies.taskContext?.(ref);
     if (taskContext?.messageId) ref.taskMessageId = taskContext.messageId;
+    const ownerTask = Boolean(taskContext) && ownerTaskSources.includes(turn.source);
     const tasks = await dependencies.taskLedger?.(threadId);
     const workspacePath = join(dataRoot, 'workspaces', threadId);
     await mkdir(workspacePath, { recursive: true });
@@ -3163,6 +3168,14 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
           : async () =>
               !(await Promise.resolve(dependencies.spendingLimit?.()).catch(() => true)) &&
               hasQueuedMessages(turn.session_id, turn.channel),
+      currentLanguage:
+        turn.background && ownerTask
+          ? () =>
+              loadConversationLanguage(pool, ownerId, threadId, undefined, {
+                turnId,
+                sessionId: turn.session_id,
+              })
+          : undefined,
       createAudio: async (text) => {
         explicitAudio = true;
         const audio = await fenced(() => dependencies.speech.synthesize(text, signal))();
