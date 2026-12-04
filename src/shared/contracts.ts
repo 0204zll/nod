@@ -263,6 +263,7 @@ export interface AppState {
   turns: Turn[];
   activity?: Activity[];
   phoneOffer?: PhoneOffer;
+  sleepNotice?: true;
   configuration: Configuration;
 }
 export interface PhoneOffer {
@@ -295,6 +296,7 @@ export interface Task {
   status: TaskStatus;
   question: string | null;
   questionMessageId?: string | null;
+  finishMessageId?: string | null;
   browserHandoff?: boolean;
   waitingFor: TaskWait[];
   nextCheck: string | null;
@@ -375,6 +377,7 @@ export interface ScheduleRun {
   messagePreview: string | null;
   messageText: string | null;
   attachmentMessageId: string | null;
+  quiet?: boolean;
   costUsd?: number | null;
 }
 export interface ScheduleHistory {
@@ -410,6 +413,8 @@ export interface ChannelLinkStatus {
     | 'failed';
   qr?: string;
   expiresAt?: string;
+  rescan?: boolean;
+  linkedAt?: string;
   accountHandle?: string;
   accountName?: string;
   error?: string;

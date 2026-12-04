@@ -1,10 +1,10 @@
 {
-  "version": "0.10.6",
-  "previousTag": "nod-v0.10.5",
-  "source": "4f06c87443c26becb6c451b1d4825c1a8426a062",
-  "highlights": "This update gets WhatsApp working with Nod again.\n\n## Fixed in this release\n\n- **WhatsApp connects again:** since 1 December, WhatsApp turned away Nod's connection, so setup showed no QR code and linked phones kept trying to reconnect. Nod now connects with the version WhatsApp currently accepts, and the QR code shows again. A phone you linked earlier tries to reconnect by itself after the update. If WhatsApp still shows as disconnected, open **Channels** and select **Reconnect** on WhatsApp.",
+  "version": "0.10.8",
+  "previousTag": "nod-v0.10.7",
+  "source": "36dc0c2577ff651aeb0b866cc94ff6cc4d5ffea2",
+  "highlights": "## ✅ See where every task stands\n\nTasks now show whether Nod is working, waiting on you, failed or done. Select a finished task to jump to its result in chat.\n\n## Also in this release\n\n- **Schedules:** Fixed scheduled briefs and reminders that ran but never arrived, and runs that stopped after a short sleep.\n- **Approvals:** When you ask Nod to check with you first, you get the approval card again.\n- **Faster app:** Nod loads less when it opens and stays smoother while long replies come in.\n- **Update notice:** **Try again** no longer gets stuck, and you can dismiss the notice while it works.\n- **OpenRouter:** Requests billed at a different price than listed now show their cost in **Usage** and count toward your limit.",
   "video": {
-    "url": "https://github.com/user-attachments/assets/a6d99e04-bb4b-43ad-9afe-134a0ff8dffd",
-    "releaseSha256": "dc6ab354d7888e1963a07534265b43219b67c1a1ffca2481ff4e8ec1a6908659"
+    "url": "https://github.com/user-attachments/assets/f818fec5-7c48-44d9-b064-d35b5843c58f",
+    "releaseSha256": "074a6580601056850a51ac1c0740641fcae01816e7ecaa3b015b2bec0f970ec1"
   }
 }
