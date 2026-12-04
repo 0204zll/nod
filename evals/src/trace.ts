@@ -93,6 +93,7 @@ export interface Run {
     requests?: (UsageDetails & { budgetEstimateUsd?: number | null })[];
   };
   compactions?: number;
+  compactionTurns?: string[];
   firstReplySeconds: number | null;
   acknowledgement: { turnsWithTools: number; acknowledged: number };
   seconds: number;
@@ -319,8 +320,12 @@ export async function collect(options: {
   let foreground = false;
   const modelErrors: string[] = [];
   let compactions = 0;
+  const compactionTurns: string[] = [];
   for (const { sessionId, entry } of await sessionEvents(stack.sessionRoot)) {
-    if (entry.type === 'compaction') compactions++;
+    if (entry.type === 'compaction') {
+      compactions++;
+      compactionTurns.push(currentTurns.get(sessionId) ?? '');
+    }
     if (entry.type !== 'message') continue;
     const message = entry.message;
     if (message.role === 'user') {
@@ -582,6 +587,7 @@ export async function collect(options: {
     visits: options.visits,
     usage,
     compactions,
+    compactionTurns,
     firstReplySeconds,
     acknowledgement: { turnsWithTools, acknowledged },
     seconds: options.seconds,

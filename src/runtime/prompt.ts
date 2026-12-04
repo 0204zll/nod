@@ -89,6 +89,67 @@ export function compactMemory(brief: MemoryBrief) {
   return memoryForPrompt(brief, 1024) as MemoryBrief;
 }
 
+const sentMemoryLimit = 256;
+const alreadyInConversationReserve = 64;
+
+export type SentMemoryStore = Map<string, Set<string>>;
+
+const defaultSentMemory: SentMemoryStore = new Map();
+
+export function forgetSentMemory(sessionId: string, store: SentMemoryStore = defaultSentMemory) {
+  store.delete(sessionId);
+}
+
+export function prepareSentMemory(
+  sessionId: string,
+  brief: MemoryBrief,
+  mode: 'reuse' | 'record' | 'skip',
+  store: SentMemoryStore = defaultSentMemory,
+): { brief: MemoryBrief & { alreadyInConversation?: number }; commit: () => void } {
+  if (mode === 'skip') {
+    store.delete(sessionId);
+    return { brief: memoryForPrompt(brief, 32_000) as MemoryBrief, commit: () => {} };
+  }
+  const previous = mode === 'reuse' ? store.get(sessionId) : undefined;
+  const seen = new Set(previous);
+  const factKey = (note: object) =>
+    `f|${createHash('sha256').update(JSON.stringify(note)).digest('base64url')}`;
+  const facts = brief.facts.filter((note) => !seen.has(factKey(note)));
+  const messages = brief.messages.filter((message) => !seen.has(`m|${message.id}`));
+  const omitted = brief.facts.length - facts.length + brief.messages.length - messages.length;
+  const result = memoryForPrompt(
+    { ...brief, facts, messages },
+    omitted ? 32_000 - alreadyInConversationReserve : 32_000,
+  ) as MemoryBrief;
+  const added: string[] = [];
+  for (const note of result.facts) {
+    const original = facts.find(({ path }) => path === note.path);
+    if (original) added.push(factKey(original));
+  }
+  for (const message of result.messages) added.push(`m|${message.id}`);
+  return {
+    brief: omitted ? { ...result, alreadyInConversation: omitted } : result,
+    commit: () => {
+      const next = previous ? new Set(previous) : new Set<string>();
+      for (const key of added) next.add(key);
+      store.delete(sessionId);
+      store.set(sessionId, next);
+      if (store.size > sentMemoryLimit) store.delete(store.keys().next().value!);
+    },
+  };
+}
+
+export function unsentMemory(
+  sessionId: string,
+  brief: MemoryBrief,
+  mode: 'reuse' | 'record' | 'skip',
+  store: SentMemoryStore = defaultSentMemory,
+): MemoryBrief & { alreadyInConversation?: number } {
+  const prepared = prepareSentMemory(sessionId, brief, mode, store);
+  prepared.commit();
+  return prepared.brief;
+}
+
 export function compactOwnerContext(context: RuntimeContext) {
   return `${userFormat(context, formatExample)}
 ${channelAvailability(context)}
