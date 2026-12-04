@@ -12611,6 +12611,118 @@ test(
         },
       );
       await t.test(
+        'background work does not see a chat request while the task it started is running',
+        async () => {
+          const request = `Handed-off request fixture ${randomUUID()}`;
+          const ack = 'Starting the handed-off fixture work.';
+          const resumed = `Handed-off resume fixture ${randomUUID()}`;
+          const retried = `Handed-off retry fixture ${randomUUID()}`;
+          const event = `handed-off-event-${randomUUID()}`;
+          const original = dependencies.runTurn;
+          let taskId = '';
+          block(request);
+          block(resumed);
+          block(retried);
+          dependencies.runTurn = async (context) => {
+            if (context.prompt === retried) {
+              runs.push(context);
+              if (context.sessionId !== context.threadId) await waiting.get(retried);
+              else await context.task!({ action: 'reply', ids: [taskId], retry: true });
+              return { status: 'succeeded' };
+            }
+            if (context.prompt === request && context.sessionId === context.threadId) {
+              runs.push(context);
+              await context.task!({
+                action: 'start',
+                title: 'Synthetic handed-off work',
+                message: ack,
+                doneWhen: 'Synthetic handed-off work is done',
+                now: 'Working',
+              });
+              return { status: 'succeeded' };
+            }
+            if (context.prompt === event) {
+              runs.push(context);
+              return { status: 'succeeded' };
+            }
+            if (context.prompt === request) {
+              runs.push(context);
+              await waiting.get(request);
+              return { status: 'waiting_user', message: 'Which synthetic calendar should I use?' };
+            }
+            if (context.prompt.startsWith(resumed)) {
+              runs.push(context);
+              await waiting.get(resumed);
+              await context.reply('Synthetic handed-off work is done.');
+              return { status: 'succeeded' };
+            }
+            return original(context);
+          };
+          const eventContext = async () => {
+            const turnId = await thread.enqueueTurn(event, { source: 'event', background: true });
+            await waitFor(settled(turnId));
+            const context = ran(turnId)!;
+            return JSON.stringify([context.history, context.conversationLanguage]);
+          };
+          try {
+            const chat = await thread.submitUserMessage(request, [], { channel: 'web' });
+            await waitFor(settled(chat.turnId));
+            assert.equal(await turnStatus(chat.turnId), 'succeeded');
+            const task = (
+              await db.pool.query<{ id: string }>(
+                "SELECT id FROM turns WHERE parent_turn_id=$1 AND source='task'",
+                [chat.turnId],
+              )
+            ).rows[0]!.id;
+            await waitFor(() => Boolean(ran(task)));
+            const during = await eventContext();
+            assert.equal(await turnStatus(task), 'running');
+            assert.ok(!during.includes(request));
+            assert.ok(!during.includes(ack));
+            release(request);
+            await waitFor(settled(task));
+            assert.equal(await turnStatus(task), 'waiting');
+            await thread.resumeAfterPayment(task, resumed);
+            const resume = (
+              await db.pool.query<{ id: string }>('SELECT id FROM turns WHERE source_id=$1', [
+                `credentials:${task}`,
+              ])
+            ).rows[0]!.id;
+            await waitFor(() => Boolean(ran(resume)));
+            assert.ok(!(await eventContext()).includes(request));
+            release(resumed);
+            await waitFor(settled(resume));
+            assert.ok((await eventContext()).includes(request));
+            taskId = (
+              await db.pool.query<{ task_id: string }>('SELECT task_id FROM turns WHERE id=$1', [
+                task,
+              ])
+            ).rows[0]!.task_id;
+            await db.pool.query("UPDATE tasks SET state='done',closed_at=now() WHERE id=$1", [
+              taskId,
+            ]);
+            const again = await thread.submitUserMessage(retried, [], { channel: 'web' });
+            await waitFor(settled(again.turnId));
+            const retry = (
+              await db.pool.query<{ id: string }>(
+                "SELECT id FROM turns WHERE message_id=$1 AND source='task'",
+                [again.messageId],
+              )
+            ).rows[0]!.id;
+            await waitFor(() => Boolean(ran(retry)));
+            assert.ok(!(await eventContext()).includes(retried));
+            release(retried);
+            await waitFor(settled(retry));
+            assert.ok((await eventContext()).includes(retried));
+          } finally {
+            release(request);
+            release(resumed);
+            release(retried);
+            dependencies.runTurn = original;
+          }
+        },
+      );
+      await t.test(
         'task Stop and reset release a blocked publication without crossing its scope',
         async (t) => {
           const previousRun = dependencies.runTurn;
