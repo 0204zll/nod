@@ -4515,7 +4515,6 @@ describe('memory evidence resend through the runtime', () => {
           dispose() {},
           async prompt(text) {
             state.prompts.push(text);
-            if (state.fail) throw new Error('model unavailable');
             if (state.compactDuring)
               options.onEvent({
                 type: 'provider_usage',
@@ -4530,19 +4529,24 @@ describe('memory evidence resend through the runtime', () => {
                   durationMs: 1,
                 },
               });
+            if (state.fail) throw new Error('model unavailable');
             options.onEvent({ type: 'final', text: 'ok' });
           },
         };
       },
       dispose() {},
     };
-    const runtime = createAgentRuntime({
-      agent,
-      computer: fakeComputer(),
-      workspace: fakeWorkspace(),
-      prepareMemory: async () => state.brief,
-    });
-    t.after(() => runtime.dispose());
+    const makeRuntime = () => {
+      const instance = createAgentRuntime({
+        agent,
+        computer: fakeComputer(),
+        workspace: fakeWorkspace(),
+        prepareMemory: async () => state.brief,
+      });
+      t.after(() => instance.dispose());
+      return instance;
+    };
+    let runtime = makeRuntime();
     const sessionId = `s${randomUUID().replaceAll('-', '').slice(0, 12)}`;
     const turn = async (
       next: {
@@ -4579,7 +4583,13 @@ describe('memory evidence resend through the runtime', () => {
       });
       return state.prompts.at(-1)!;
     };
-    return { turn, sessionId };
+    return {
+      turn,
+      sessionId,
+      restart: () => {
+        runtime = makeRuntime();
+      },
+    };
   }
 
   test('a resumed conversation gets only evidence it has not seen', async (t) => {
@@ -4601,9 +4611,9 @@ describe('memory evidence resend through the runtime', () => {
   });
 
   test('a lost record, as after a restart, sends everything again', async (t) => {
-    const { turn, sessionId } = await harness(t);
+    const { turn, restart } = await harness(t);
     await turn({ ids: ['a', 'b'], resumed: false });
-    forgetSentMemory(sessionId);
+    restart();
     assert.deepEqual(ids(await turn({ ids: ['a', 'b'] })), ['a', 'b']);
   });
 
@@ -4682,7 +4692,18 @@ describe('memory evidence resend through the runtime', () => {
     const { turn } = await harness(t);
     await turn({ ids: ['a', 'b'], resumed: false });
     await assert.rejects(turn({ ids: ['a', 'b', 'c'], fail: true }));
-    assert.deepEqual(ids(await turn({ ids: ['a', 'b', 'c'] })), ['a', 'b', 'c']);
+    const retry = await turn({ ids: ['a', 'b', 'c'] });
+    assert.deepEqual(ids(retry), ['c']);
+    assert.equal(memory(retry)?.alreadyInConversation, 2);
+  });
+
+  test('a turn that compacts and then fails forgets earlier evidence too', async (t) => {
+    const { turn } = await harness(t);
+    await turn({ ids: ['a', 'b'], resumed: false });
+    await assert.rejects(turn({ ids: ['a', 'b', 'c'], compactDuring: true, fail: true }));
+    const retry = await turn({ ids: ['a', 'b', 'c'] });
+    assert.deepEqual(ids(retry), ['a', 'b', 'c']);
+    assert.equal(memory(retry)?.alreadyInConversation, undefined);
   });
 
   test('the omitted count survives the final budget when the block is nearly full', async (t) => {

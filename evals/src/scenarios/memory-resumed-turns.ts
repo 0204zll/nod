@@ -22,12 +22,12 @@ function evidence(instruction: string) {
   if (typeof request?.memoryForThisRequest !== 'string') return [];
   const brief = parse(request.memoryForThisRequest) as
     | {
-        facts?: Array<{ path?: string; status?: unknown; text?: string }>;
+        facts?: unknown[];
         messages?: Array<{ id?: string }>;
       }
     | undefined;
   return [
-    ...(brief?.facts ?? []).map((fact) => `fact:${fact.path}|${String(fact.status)}|${fact.text}`),
+    ...(brief?.facts ?? []).map((fact) => `fact:${JSON.stringify(fact)}`),
     ...(brief?.messages ?? []).map((message) => `message:${message.id}`),
   ];
 }

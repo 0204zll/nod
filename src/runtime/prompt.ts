@@ -89,28 +89,29 @@ export function compactMemory(brief: MemoryBrief) {
   return memoryForPrompt(brief, 1024) as MemoryBrief;
 }
 
-const sentMemory = new Map<string, Set<string>>();
 const sentMemoryLimit = 256;
-
-export function forgetSentMemory(sessionId: string) {
-  sentMemory.delete(sessionId);
-}
-
 const alreadyInConversationReserve = 64;
 
-export function unsentMemory(
+export type SentMemoryStore = Map<string, Set<string>>;
+
+const defaultSentMemory: SentMemoryStore = new Map();
+
+export function forgetSentMemory(sessionId: string, store: SentMemoryStore = defaultSentMemory) {
+  store.delete(sessionId);
+}
+
+export function prepareSentMemory(
   sessionId: string,
   brief: MemoryBrief,
   mode: 'reuse' | 'record' | 'skip',
-): MemoryBrief & { alreadyInConversation?: number } {
+  store: SentMemoryStore = defaultSentMemory,
+): { brief: MemoryBrief & { alreadyInConversation?: number }; commit: () => void } {
   if (mode === 'skip') {
-    sentMemory.delete(sessionId);
-    return memoryForPrompt(brief, 32_000) as MemoryBrief;
+    store.delete(sessionId);
+    return { brief: memoryForPrompt(brief, 32_000) as MemoryBrief, commit: () => {} };
   }
-  const seen = (mode === 'reuse' && sentMemory.get(sessionId)) || new Set<string>();
-  sentMemory.delete(sessionId);
-  sentMemory.set(sessionId, seen);
-  if (sentMemory.size > sentMemoryLimit) sentMemory.delete(sentMemory.keys().next().value!);
+  const previous = mode === 'reuse' ? store.get(sessionId) : undefined;
+  const seen = new Set(previous);
   const factKey = (note: object) =>
     `f|${createHash('sha256').update(JSON.stringify(note)).digest('base64url')}`;
   const facts = brief.facts.filter((note) => !seen.has(factKey(note)));
@@ -120,12 +121,33 @@ export function unsentMemory(
     { ...brief, facts, messages },
     omitted ? 32_000 - alreadyInConversationReserve : 32_000,
   ) as MemoryBrief;
+  const added: string[] = [];
   for (const note of result.facts) {
     const original = facts.find(({ path }) => path === note.path);
-    if (original) seen.add(factKey(original));
+    if (original) added.push(factKey(original));
   }
-  for (const message of result.messages) seen.add(`m|${message.id}`);
-  return omitted ? { ...result, alreadyInConversation: omitted } : result;
+  for (const message of result.messages) added.push(`m|${message.id}`);
+  return {
+    brief: omitted ? { ...result, alreadyInConversation: omitted } : result,
+    commit: () => {
+      const next = previous ? new Set(previous) : new Set<string>();
+      for (const key of added) next.add(key);
+      store.delete(sessionId);
+      store.set(sessionId, next);
+      if (store.size > sentMemoryLimit) store.delete(store.keys().next().value!);
+    },
+  };
+}
+
+export function unsentMemory(
+  sessionId: string,
+  brief: MemoryBrief,
+  mode: 'reuse' | 'record' | 'skip',
+  store: SentMemoryStore = defaultSentMemory,
+): MemoryBrief & { alreadyInConversation?: number } {
+  const prepared = prepareSentMemory(sessionId, brief, mode, store);
+  prepared.commit();
+  return prepared.brief;
 }
 
 export function compactOwnerContext(context: RuntimeContext) {
