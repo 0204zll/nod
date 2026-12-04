@@ -265,6 +265,7 @@ export async function initializeDatabase() {
       ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS artifact_version integer;
       ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS artifact_title text;
       ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS source_path text;
+      ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS artifact_type text;
       CREATE UNIQUE INDEX IF NOT EXISTS artifacts_versions ON artifacts(owner_id,artifact_group_id,artifact_version)
         WHERE artifact_group_id IS NOT NULL;
       CREATE INDEX IF NOT EXISTS artifacts_sources ON artifacts(owner_id,thread_id,source_path)

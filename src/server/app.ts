@@ -31,6 +31,7 @@ import {
 } from './config.ts';
 import { events, refresh, type ServerEvent } from './events.ts';
 import { afterCommit, transaction } from './transaction.ts';
+import { artifactSorts, artifactTypes } from '../shared/attachment-kind.ts';
 import { artifactView, localArtifacts, type ArtifactService } from './artifacts.ts';
 import {
   abortTurns,
@@ -1082,22 +1083,30 @@ export async function createApp(dependencies: AppDependencies = {}) {
       .parse(request.body);
     return artifacts.renewUploads(ids);
   });
-  app.get<{ Querystring: { before?: string; q?: string } }>('/api/artifacts', async (request) =>
-    artifacts.listArtifacts(
-      z
-        .string()
-        .refine((value) => {
-          const [time, id, ...rest] = value.split('_');
-          return (
-            !rest.length &&
-            z.iso.datetime().safeParse(time).success &&
-            z.uuid().safeParse(id).success
-          );
-        })
-        .optional()
-        .parse(request.query.before),
-      z.string().trim().min(1).max(200).optional().parse(request.query.q),
-    ),
+  app.get<{ Querystring: { before?: string; q?: string; type?: string; sort?: string } }>(
+    '/api/artifacts',
+    (request) => {
+      const sort = z.enum(artifactSorts).optional().parse(request.query.sort) ?? 'newest';
+      return artifacts.listArtifacts(
+        z
+          .string()
+          .max(1000)
+          .refine((value) => {
+            const split = value.lastIndexOf('_');
+            return (
+              split >= 0 &&
+              z.uuid().safeParse(value.slice(split + 1)).success &&
+              (sort === 'title' || z.iso.datetime().safeParse(value.slice(0, split)).success)
+            );
+          })
+          .optional()
+          .parse(request.query.before),
+        z.string().trim().min(1).max(200).optional().parse(request.query.q),
+        50,
+        z.enum(artifactTypes).optional().parse(request.query.type),
+        sort,
+      );
+    },
   );
   app.get<{ Params: { id: string } }>('/api/artifacts/:id/versions', async (request, reply) => {
     const versions = await artifacts.readArtifactVersions(request.params.id);

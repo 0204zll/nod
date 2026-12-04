@@ -1,10 +1,29 @@
 import { useEffect, useRef, useState, type ComponentProps } from 'react';
+import {
+  artifactSorts,
+  artifactTypes,
+  type ArtifactSort,
+  type ArtifactType,
+} from '../../shared/attachment-kind';
 import type { ArtifactEntry, ArtifactVersion } from '../../shared/contracts';
+import { ActionMenu, ActionMenuItem } from '../components/action-menu';
 import { useArtifactDrawer } from '../components/artifact-context';
 import { ArtifactWorkspace } from '../components/artifact-drawer';
-import { DataThumbnail } from '../components/attachment-card';
+import { DataThumbnail, thumbnailKinds } from '../components/attachment-card';
+import { FileGlyph } from '../components/attachment-glyph';
 import type { ImagePreview } from '../components/attachment-images';
-import { FileText, Trash2 } from '../components/icons';
+import {
+  FileImage,
+  FileSpreadsheet,
+  FileText,
+  Filter,
+  Folder,
+  LayoutGrid,
+  List,
+  Presentation,
+  Trash2,
+  type IconComponent,
+} from '../components/icons';
 import { PageTitle } from '../components/page-title';
 import {
   Button,
@@ -20,9 +39,30 @@ import { api, errorMessage } from '../lib/api';
 import { attachmentKind } from '../lib/attachment-kind';
 import { formatDateTime, useDateFormat } from '../lib/date-format';
 import { navigate } from '../lib/navigation';
+import { readUiPreference, writeUiPreference } from '../lib/ui-preferences';
 import './artifacts.css';
 
 type ThumbnailKind = ComponentProps<typeof DataThumbnail>['kind'];
+
+const typeLabels: Record<ArtifactType, string> = {
+  docs: 'Docs',
+  slides: 'Slides',
+  data: 'Data',
+  images: 'Images',
+  files: 'Files',
+};
+const sortLabels: Record<ArtifactSort, string> = {
+  newest: 'Newest first',
+  oldest: 'Oldest first',
+  title: 'Title, A to Z',
+};
+const typeIcons: Record<ArtifactType, IconComponent> = {
+  docs: FileText,
+  slides: Presentation,
+  data: FileSpreadsheet,
+  images: FileImage,
+  files: Folder,
+};
 
 interface ArtifactList {
   artifacts: ArtifactEntry[];
@@ -31,10 +71,12 @@ interface ArtifactList {
 
 function ArtifactCards({
   artifacts,
+  list,
   onVersions,
   onDelete,
 }: {
   artifacts: ArtifactEntry[];
+  list: boolean;
   onVersions(entry: ArtifactEntry, versions: ArtifactVersion[]): void;
   onDelete(entry: ArtifactEntry): void;
 }) {
@@ -58,7 +100,7 @@ function ArtifactCards({
     }
   };
   return (
-    <ul className="artifacts-grid">
+    <ul className={list ? 'artifacts-grid is-list' : 'artifacts-grid'}>
       {artifacts.map((entry) => {
         const kind = attachmentKind(entry.artifact.mimeType, entry.artifact.name);
         return (
@@ -69,17 +111,33 @@ function ArtifactCards({
                 className="artifacts-card-open"
                 onClick={() => void open(entry)}
               >
-                {kind ? (
+                {list ? (
+                  <span className="artifacts-card-glyph" data-type={entry.type} aria-hidden="true">
+                    <FileGlyph
+                      name={entry.artifact.name}
+                      mimeType={entry.artifact.mimeType}
+                      size={20}
+                    />
+                  </span>
+                ) : kind === 'image' ? (
+                  <span className="artifacts-card-image" aria-hidden="true">
+                    <img src={entry.artifact.url} alt="" loading="lazy" decoding="async" />
+                  </span>
+                ) : kind && thumbnailKinds.has(kind) ? (
                   <DataThumbnail item={entry.artifact} kind={kind as ThumbnailKind} wide />
                 ) : (
                   <span className="artifacts-card-blank" aria-hidden="true">
-                    <FileText size={32} />
+                    <FileGlyph
+                      name={entry.artifact.name}
+                      mimeType={entry.artifact.mimeType}
+                      size={32}
+                    />
                   </span>
                 )}
                 <span className="artifacts-card-details">
                   <span className="artifacts-card-title">{entry.title}</span>
                   <span className="artifacts-card-meta">
-                    Version {entry.version} ·{' '}
+                    {typeLabels[entry.type]} · Version {entry.version} ·{' '}
                     <time dateTime={entry.createdAt}>
                       {formatDateTime(entry.createdAt, format)}
                     </time>
@@ -112,7 +170,18 @@ export function Artifacts() {
     const timer = setTimeout(() => setSearch(query.trim()), 200);
     return () => clearTimeout(timer);
   }, [query]);
-  const filter = search ? `q=${encodeURIComponent(search)}` : '';
+  const [type, setType] = useState<ArtifactType | null>(null);
+  const [sort, setSort] = useState<ArtifactSort>(
+    () => artifactSorts.find((item) => item === readUiPreference('nod.artifacts-sort')) ?? 'newest',
+  );
+  const [list, setList] = useState(() => readUiPreference('nod.artifacts-view') === 'list');
+  const filter = [
+    search && `q=${encodeURIComponent(search)}`,
+    type && `type=${type}`,
+    sort !== 'newest' && `sort=${sort}`,
+  ]
+    .filter(Boolean)
+    .join('&');
   const { data, error, refresh } = usePageData<ArtifactList>(
     `/api/artifacts${filter && `?${filter}`}`,
   );
@@ -128,7 +197,8 @@ export function Artifacts() {
   const older = loaded?.artifacts ?? [];
   const next = loaded ? loaded.next : data?.next;
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const [olderFailed, setOlderFailed] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const olderFailed = failed === filter;
   const [opened, setOpened] = useState<{
     entry: ArtifactEntry;
     versions: ArtifactVersion[];
@@ -177,7 +247,7 @@ export function Artifacts() {
   const loadOlder = async () => {
     if (!next) return;
     setLoadingOlder(true);
-    setOlderFailed(false);
+    setFailed(null);
     try {
       const result = await api<ArtifactList>(
         `/api/artifacts?before=${encodeURIComponent(next)}${filter && `&${filter}`}`,
@@ -191,7 +261,7 @@ export function Artifacts() {
         next: result.next,
       });
     } catch {
-      if (current.current === filter) setOlderFailed(true);
+      setFailed(filter);
     } finally {
       setLoadingOlder(false);
     }
@@ -203,14 +273,72 @@ export function Artifacts() {
           <header className="page-heading secondary-heading">
             <PageTitle path="/artifacts" />
           </header>
-          <SearchField
-            className="artifacts-search"
-            type="search"
-            value={query}
-            placeholder="Search"
-            aria-label="Search artifacts by title"
-            onChange={(event) => setQuery(event.target.value)}
-          />
+          <div className="artifacts-toolbar">
+            <SearchField
+              className="artifacts-search"
+              type="search"
+              value={query}
+              placeholder="Search"
+              aria-label="Search by title"
+              onChange={(event) => setQuery(event.target.value)}
+            />
+            <ActionMenu
+              label="Sort"
+              trigger={
+                <Button variant="ghost" size="icon" title={`Sort: ${sortLabels[sort]}`}>
+                  <Filter size={16} />
+                </Button>
+              }
+            >
+              {(close) =>
+                artifactSorts.map((item) => (
+                  <ActionMenuItem
+                    key={item}
+                    checked={sort === item}
+                    onClick={() => {
+                      close();
+                      setSort(item);
+                      writeUiPreference('nod.artifacts-sort', item);
+                    }}
+                  >
+                    {sortLabels[item]}
+                  </ActionMenuItem>
+                ))
+              }
+            </ActionMenu>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={list ? 'Show as grid' : 'Show as list'}
+              title={list ? 'Show as grid' : 'Show as list'}
+              onClick={() => {
+                setList(!list);
+                writeUiPreference('nod.artifacts-view', list ? 'grid' : 'list');
+              }}
+            >
+              {list ? <LayoutGrid size={16} /> : <List size={16} />}
+            </Button>
+          </div>
+          <div className="artifacts-types" role="group" aria-label="Show one type">
+            {artifactTypes.map((item) => {
+              const Icon = typeIcons[item];
+              return (
+                <button
+                  type="button"
+                  key={item}
+                  className="artifacts-type"
+                  data-type={item}
+                  aria-pressed={type === item}
+                  onClick={() => setType(type === item ? null : item)}
+                >
+                  <span className="artifacts-type-tile" aria-hidden="true">
+                    <Icon size={20} strokeWidth={1.75} />
+                  </span>
+                  {typeLabels[item]}
+                </button>
+              );
+            })}
+          </div>
           <div data-analytics-private>
             {error ? (
               <>
@@ -223,8 +351,10 @@ export function Artifacts() {
               <div role="status">
                 <Loading label="Loading artifacts" />
               </div>
-            ) : !shown.length && search ? (
-              <p className="artifacts-no-results">No artifacts match “{search}”.</p>
+            ) : !shown.length && (search || type) ? (
+              <p className="artifacts-no-results">
+                {search ? `Nothing matches “${search}”.` : `Nothing in ${typeLabels[type!]} yet.`}
+              </p>
             ) : !shown.length ? (
               <section className="artifacts-empty" aria-labelledby="artifacts-empty-title">
                 <span className="artifacts-empty-icon" aria-hidden="true">
@@ -232,14 +362,15 @@ export function Artifacts() {
                 </span>
                 <h2 id="artifacts-empty-title">No artifacts yet</h2>
                 <p>
-                  Ask Nod for a specification, a runbook, a weekly update or meeting notes as a
-                  page. Each one is kept here, with every version.
+                  Every file Nod shares is kept here, with every version: pages, documents,
+                  presentations, spreadsheets and images.
                 </p>
               </section>
             ) : (
               <>
                 <ArtifactCards
                   artifacts={shown}
+                  list={list}
                   onVersions={(entry, versions) => setOpened({ entry, versions })}
                   onDelete={(entry) => {
                     setDeleteError('');

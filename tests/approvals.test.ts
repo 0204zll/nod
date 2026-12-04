@@ -5810,7 +5810,10 @@ test(
         await writeFile(join(workspace, 'alert.n8n.json'), '{"nodes":[],"connections":{}}');
         const workflow = await artifacts.publishArtifact(id, 'alert.n8n.json', 'Rain alert', read);
         assert.equal(workflow.name, 'Rain alert.n8n.json');
-        assert.equal(workflow.version, undefined);
+        assert.deepEqual(
+          [workflow.version?.type, workflow.version?.title],
+          ['files', 'Rain alert'],
+        );
         assert.deepEqual([published.version?.version, published.version?.title], [1, 'report']);
         const entry = published.version!.id;
         const share = (path: string, target?: string) =>
@@ -5831,6 +5834,7 @@ test(
           id: entry,
           version: 3,
           title: 'Fixture report',
+          type: 'docs',
         });
         const owner = (await db.pool.query('SELECT owner_id FROM artifacts WHERE id=$1', [copy.id]))
           .rows[0].owner_id;
@@ -5853,13 +5857,31 @@ test(
           ).id,
           third.id,
         );
-        await writeFile(join(workspace, 'deck.pptx'), 'synthetic deck');
-        assert.equal((await share('deck.pptx')).version, undefined);
-        await assert.rejects(share('copy.html', randomUUID()), /artifact is unavailable/);
-        await assert.rejects(
-          share('alert.n8n.json', entry),
-          /Only an HTML file can update an artifact/,
+        await writeFile(join(workspace, 'deck.pptx'), 'synthetic deck 1');
+        const deck = await share('deck.pptx');
+        assert.deepEqual(
+          [deck.version?.type, deck.version?.title, deck.version?.version],
+          ['slides', 'deck', 1],
         );
+        await writeFile(join(workspace, 'deck.pptx'), 'synthetic deck 2');
+        assert.equal((await share('deck.pptx')).version?.version, 2);
+        await assert.rejects(share('deck.pptx', entry), /kept under docs/);
+        await writeFile(join(workspace, 'figures.csv'), 'name,count\nsynthetic,2\n');
+        await writeFile(join(workspace, 'chart.png'), 'synthetic image');
+        await writeFile(join(workspace, 'card.vcf'), 'BEGIN:VCARD\nFN:Synthetic\nEND:VCARD\n');
+        assert.equal((await share('figures.csv')).version?.type, 'data');
+        assert.equal((await share('chart.png')).version?.type, 'images');
+        assert.equal((await share('card.vcf')).version, undefined);
+        const typed = async (type: string) =>
+          JSON.parse((await request('GET', `/api/artifacts?type=${type}`)).body).artifacts.map(
+            (item: { id: string }) => item.id,
+          );
+        assert.deepEqual(await typed('slides'), [deck.version!.id]);
+        assert.equal((await typed('docs')).includes(deck.version!.id), false);
+        assert.equal((await request('GET', '/api/artifacts?type=other')).statusCode, 400);
+        await assert.rejects(share('copy.html', randomUUID()), /artifact is unavailable/);
+        await assert.rejects(share('alert.n8n.json', entry), /kept under docs/);
+        await assert.rejects(share('card.vcf', entry), /cannot update an artifact/);
         const listed = JSON.parse((await request('GET', '/api/artifacts')).body).artifacts;
         const found = async (q: string) =>
           JSON.parse((await request('GET', `/api/artifacts?q=${q}`)).body).artifacts.map(
@@ -5867,6 +5889,39 @@ test(
           );
         assert.deepEqual((await found('FIXTURE%20rep')).sort(), [entry, copy.version!.id].sort());
         assert.deepEqual(await found('100%25'), []);
+        for (const sort of ['newest', 'oldest', 'title'] as const) {
+          const all = (await artifacts.listArtifacts(undefined, undefined, 50, undefined, sort))
+            .artifacts;
+          const walked: string[] = [];
+          let cursor: string | undefined;
+          do {
+            const part = await artifacts.listArtifacts(cursor, undefined, 2, undefined, sort);
+            walked.push(...part.artifacts.map((item) => item.id));
+            cursor = part.next;
+          } while (cursor);
+          assert.deepEqual(
+            walked,
+            all.map((item) => item.id),
+          );
+          const times = all.map((item) => item.createdAt);
+          const titles = all.map((item) => item.title.toLowerCase());
+          if (sort === 'title') assert.deepEqual(titles, titles.toSorted());
+          else
+            assert.deepEqual(
+              times,
+              sort === 'newest' ? times.toSorted().reverse() : times.toSorted(),
+            );
+        }
+        assert.equal((await request('GET', '/api/artifacts?sort=size')).statusCode, 400);
+        assert.equal(
+          (
+            await request(
+              'GET',
+              `/api/artifacts?sort=title&before=${encodeURIComponent(`${'i\u0307'.repeat(200)}_${entry}`)}`,
+            )
+          ).statusCode,
+          200,
+        );
         const first = await artifacts.listArtifacts(undefined, undefined, 1);
         const rest = await artifacts.listArtifacts(first.next, undefined, 50);
         assert.equal(first.artifacts.length, 1);
