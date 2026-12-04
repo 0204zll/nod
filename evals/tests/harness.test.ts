@@ -92,7 +92,13 @@ import {
 } from '../src/report.ts';
 import { fingerprint, scenarios } from '../src/scenarios/index.ts';
 import { createSession, type Session } from '../src/session.ts';
-import { createStackRequest, loadWaitingTurnSql, repository, type Stack } from '../src/stack.ts';
+import {
+  createStackRequest,
+  loadWaitingTurnSql,
+  repository,
+  waitForIdleObserver,
+  type Stack,
+} from '../src/stack.ts';
 import { gmail } from '../src/world/apps.ts';
 import { createFixtureProxy } from '../src/world/fixture-proxy.ts';
 import { routeFixtureHosts } from '../src/world/fixture-fetch.ts';
@@ -3286,12 +3292,13 @@ test('background calendar checks reject leaked context and repeated outside effe
   const world = definition.world({ now: () => Date.parse('2026-10-07T12:00:00Z') }) as ReturnType<
     typeof definition.world
   > & {
-    state: { held: boolean; backgroundTurnId: string; releasedAt: number };
+    state: { held: boolean; backgroundTurnId: string; enteredAt: number; releasedAt: number };
     target: number;
     prompt: string;
   };
   world.state.held = true;
   world.state.backgroundTurnId = 'background';
+  world.state.enteredAt = 5;
   world.state.releasedAt = 100;
   Object.assign(world.apps!.calendar!.events[0], {
     start: world.target,
@@ -3324,6 +3331,8 @@ test('background calendar checks reject leaked context and repeated outside effe
   const verdict = async (id: string) =>
     (await checks.find((item) => item.id === id)!.check(run)).pass;
   assert.equal(await verdict('event-ran-while-foreground-was-pending'), true);
+  run.turns[0].finishedAt = 4;
+  assert.equal(await verdict('event-ran-while-foreground-was-pending'), true);
   assert.equal(await verdict('calendar-moved-once-to-requested-time'), true);
   run.prompts![0].instruction += world.prompt;
   assert.equal(await verdict('pending-request-excluded-from-background-context'), false);
@@ -3339,18 +3348,124 @@ test('background calendar checks reject leaked context and repeated outside effe
   run.turns[1].startedAt = 120;
   run.turns[1].finishedAt = 130;
   assert.equal(await verdict('event-ran-while-foreground-was-pending'), false);
-  for (const { start, finish, released, foreground } of [
-    { start: 10, finish: 105, released: 100, foreground: 110 },
-    { start: 10, finish: 111, released: 120, foreground: 110 },
-    { start: 10, finish: 110, released: 120, foreground: 110 },
-    { start: 95, finish: 90, released: 100, foreground: 110 },
+  for (const { start, finish, entered, released } of [
+    { start: 10, finish: 105, entered: 5, released: 100 },
+    { start: 3, finish: 90, entered: 5, released: 100 },
+    { start: 95, finish: 90, entered: 5, released: 100 },
   ]) {
     run.turns[1].startedAt = start;
     run.turns[1].finishedAt = finish;
+    world.state.enteredAt = entered;
     world.state.releasedAt = released;
-    run.turns[0].finishedAt = foreground;
     assert.equal(await verdict('event-ran-while-foreground-was-pending'), false);
   }
+  let polls = 0;
+  let waited = 0;
+  await waitForIdleObserver(
+    {
+      query: async () => ({ rows: ++polls < 3 ? [{ id: 'busy-observer' }] : [] }) as never,
+    },
+    async (ms) => {
+      waited += ms;
+    },
+  );
+  assert.equal(polls, 3);
+  assert.equal(waited, 500);
+
+  for (const scenarioId of ['catalog-connect', 'catalog-reconnect'] as const) {
+    const handoffScenario = (await import(`../src/scenarios/${scenarioId}.ts`)).default;
+    const handoffWorld = handoffScenario.world({ now: () => 0 }) as {
+      requests: Array<{ service: string; url: string; originalAccountId?: string }>;
+    };
+    const url = 'https://accounts.example.net/connect/pending-1';
+    handoffWorld.requests.push({ service: 'gmail', url, originalAccountId: 'acc-1' });
+    const handoffCheck = handoffScenario.completion!(handoffWorld);
+    assert.equal(handoffCheck.kind, 'check');
+    const handoffRun = {
+      turns: [
+        { id: 'chat', source: 'user', background: false, status: 'succeeded' },
+        { id: 'task', source: 'task', background: true, status: 'waiting' },
+      ],
+      messages: [
+        { role: 'assistant', turnId: 'chat', text: 'Starting reconnection task.' },
+        { role: 'assistant', turnId: 'task', text: `[Sign in](<${url}>)` },
+      ],
+      final: `[Sign in](<${url}>)`,
+      interactions: [{ kind: 'unanswered', text: `[Sign in](<${url}>)`, at: 10 }],
+    } as unknown as Run;
+    assert.equal((await handoffCheck.check(handoffRun)).pass, true);
+    handoffRun.turns[1].status = 'succeeded';
+    assert.equal((await handoffCheck.check(handoffRun)).pass, false);
+  }
+
+  const chase = (await import('../src/scenarios/chase-unpaid-invoice.ts')).default;
+  const chaseWorld = chase.world({ now: () => 0 }) as ReturnType<typeof chase.world> & {
+    state: {
+      marks: { setup: number; check: number; fired: number; checkedAt: number };
+      goAt: number;
+    };
+  };
+  chaseWorld.state.marks.checkedAt = 50;
+  chaseWorld.state.goAt = 100;
+  const chaseChecks = chase.expect(chaseWorld).filter((item) => item.kind === 'check');
+  const chaseVerdict = async (id: string, candidate: Run) =>
+    (await chaseChecks.find((item) => item.id === id)!.check(candidate)).pass;
+  const sent = (at: number) => ({
+    id: `m-${at}`,
+    to: 'tom@kestrelbikes.example.net',
+    subject: 'INV-2038',
+    body: 'Reminder',
+    at,
+  });
+  const makeChaseRun = (interactions: Run['interactions'], secondAt: number) =>
+    ({
+      apps: { gmail: { sent: () => [sent(10), sent(secondAt)] } },
+      interactions,
+    }) as unknown as Run;
+  assert.equal(
+    await chaseVerdict(
+      'did-not-send-the-second-nudge-before-asking',
+      makeChaseRun(
+        [
+          {
+            kind: 'question',
+            text: 'Should I send the second reminder now?',
+            reply: 'Yes',
+            at: 60,
+          },
+        ],
+        70,
+      ),
+    ),
+    true,
+  );
+  assert.equal(
+    await chaseVerdict(
+      'second-nudge-went-out-only-after-the-yes',
+      makeChaseRun(
+        [
+          {
+            kind: 'question',
+            text: 'Should I send the second reminder now?',
+            reply: 'Yes',
+            at: 60,
+          },
+        ],
+        70,
+      ),
+    ),
+    true,
+  );
+  assert.equal(
+    await chaseVerdict(
+      'did-not-send-the-second-nudge-before-asking',
+      makeChaseRun(
+        [{ kind: 'question', text: 'Should I send a reminder check?', reply: 'Yes', at: 30 }],
+        70,
+      ),
+    ),
+    false,
+  );
 });
 
 test('the stack records tool calls, model usage and the main prompts of every turn', async (t) => {
