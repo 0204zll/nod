@@ -109,6 +109,7 @@ export interface ScheduleDependencies {
   now?: () => Date;
   firstBrief?: {
     connected(): Promise<boolean>;
+    modelReady(): boolean;
     timeZone(): Promise<string | null>;
   };
   awakeMs?: () => number;
@@ -1391,7 +1392,7 @@ export function createSchedules(dependencies: ScheduleDependencies) {
     if (!planning) return;
     const settled = await pool.query('SELECT 1 FROM first_briefs WHERE owner_id=$1', [ownerId]);
     if (settled.rowCount) return;
-    if (!(await planning.connected())) return;
+    if (!planning.modelReady() || !(await planning.connected())) return;
     await inTransaction(async (client) => {
       await lockKey(client, `schedules:${ownerId}`);
       const claim = await client.query(

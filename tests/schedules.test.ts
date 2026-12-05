@@ -299,6 +299,7 @@ test(
         'one brief is planned the morning after the first app connects, and a yes to it is tagged',
         async () => {
           let connected = false;
+          let modelReady = true;
           const planner = createPersonalService({
             pool: db.pool,
             ownerId,
@@ -308,6 +309,7 @@ test(
             refresh() {},
             firstBrief: {
               connected: async () => connected,
+              modelReady: () => modelReady,
               timeZone: async () => 'Europe/Lisbon',
             },
           });
@@ -341,6 +343,10 @@ test(
           assert.deepEqual(await tagged(), []);
           await db.pool.query('DELETE FROM first_briefs WHERE owner_id=$1', [ownerId]);
 
+          modelReady = false;
+          await planner.planFirstBrief();
+          assert.deepEqual(await tagged(), []);
+          modelReady = true;
           await planner.planFirstBrief();
           await planner.planFirstBrief();
           const [brief, ...others] = await tagged();
