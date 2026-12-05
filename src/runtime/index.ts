@@ -20,6 +20,7 @@ import type {
   AgentToolResult,
   BrowserStep,
   Documentation,
+  MessageFailure,
   ModelFailure,
   RuntimeContext,
   RuntimeObservation,
@@ -31,6 +32,7 @@ import {
   ContextLimitError,
   ModelRequestError,
   InvalidToolCallsError,
+  MessageRejectedError,
   OutputLimitError,
   ToolFailureError,
 } from '../ports/agent.ts';
@@ -40,13 +42,17 @@ import { threadIdentity } from '../ports/thread-identity.ts';
 import {
   compactHistory,
   compactMemory,
+  forgetSentMemory,
+  prepareSentMemory,
   compactOwnerContext,
   firstInstruction,
+  languageInstruction,
   observerInstruction,
   scheduledInstruction,
   ownerContext,
   steeredInstruction,
   systemPrompt,
+  type SentMemoryStore,
 } from './prompt.ts';
 import { untrustedBlock } from '../shared/untrusted.ts';
 import { shorten } from '../shared/text.ts';
@@ -106,8 +112,24 @@ function withoutCard(error: { path: string; schema: unknown }, params: unknown) 
   const { presentation, ...rest } = params as Record<string, unknown>;
   if (typeof rest.text !== 'string' || !rest.text.trim()) return;
   if (!presentation || typeof presentation !== 'object' || Array.isArray(presentation)) return;
-  if ('pick' in presentation) return;
-  return rest;
+  const content = cardText(
+    (presentation as { type?: unknown }).type === 'draft'
+      ? { ...presentation, status: undefined }
+      : presentation,
+  );
+  return content ? { ...rest, text: `${rest.text.trim()}\n\n${content}` } : rest;
+}
+const cardChrome = new Set(['version', 'type', 'sources', 'tone', 'id']);
+function cardText(value: unknown): string {
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'number') return String(value);
+  if (Array.isArray(value)) return value.map(cardText).filter(Boolean).join('\n');
+  if (!value || typeof value !== 'object') return '';
+  return Object.entries(value)
+    .filter(([key]) => !cardChrome.has(key) && !key.endsWith('Id'))
+    .map(([, entry]) => cardText(entry))
+    .filter(Boolean)
+    .join('\n');
 }
 function withNote(output: unknown, note: string) {
   if (isToolResult(output))
@@ -305,6 +327,7 @@ export function createAgentRuntime(dependencies: {
 }) {
   const { agent, computer, skills } = dependencies;
   const activeTurns = new Map<string, { abort(): void; done: Promise<void> }>();
+  const sentMemory: SentMemoryStore = new Map();
   let disposed = false;
   let disposal: Promise<void> | undefined;
   const completedDisposals = new Set<string>();
@@ -385,6 +408,7 @@ export function createAgentRuntime(dependencies: {
     let owedRefused = false;
     let spoke = false;
     let waitingReplyTo: string | undefined;
+    let waitingPresentation: Presentation | undefined;
     let answered = false;
     let lastNote = '';
     let reported = false;
@@ -415,8 +439,24 @@ export function createAgentRuntime(dependencies: {
 
     const coordinator = !context.taskContext && !context.background && !context.proactivity;
     let taskResult = '';
+    let finalText = '';
+    let scheduleObserved = false;
     let screened = false;
     const speaks = !context.proactivity && (!context.background || Boolean(context.taskContext));
+    const isQuietScheduleSignal = (value: string) =>
+      /^\s*`?NO_REPLY`?(?:\b|$)/i.test(value) ||
+      (value.trim().length <= 200 && /\bNO_REPLY\b/i.test(value));
+    const isQuietNudgeReply = (value: string) => {
+      if (isQuietScheduleSignal(value)) return true;
+      const trimmed = value.trim();
+      return (
+        trimmed.length <= 160 &&
+        !/[\r\n]/.test(trimmed) &&
+        /^(?:there\s+(?:is|are)\s+)?(?:nothing(?:\s+(?:new|urgent|notable|important))?\s+to\s+(?:send|report|share|deliver|flag|alert|message|notify)|no\s+(?:new\s+)?(?:updates?|alerts?|changes?|messages?|items?|results?)(?:\s+to\s+(?:send|report|share|deliver))?|stay(?:ing)?\s+(?:quiet|silent)|no\s+(?:message|reply|alert|action)\s+(?:is\s+)?(?:needed|required|necessary)|nothing\s+(?:has\s+)?changed)(?:\s+(?:right\s+now|at\s+this\s+time|this\s+time|today|for\s+now|yet))?[.!]?$/i.test(
+          trimmed,
+        )
+      );
+    };
     const stripToolMarkup = (text: string) =>
       text
         .replace(/<invoke\b[\s\S]*?(?:<\/invoke>|$)/gi, '')
@@ -477,21 +517,11 @@ export function createAgentRuntime(dependencies: {
       );
     };
     let handoffBrowserId: string | undefined;
-    let deferredPause:
-      | {
-          reason: Parameters<Turn['pause']>[0];
-          message?: string;
-          choices?: Parameters<Turn['pause']>[2];
-          replyToMessageId?: string;
-        }
-      | undefined;
-    let pausePromise: Promise<void> | undefined;
-    const commitPause = async (
-      reason: Parameters<Turn['pause']>[0],
-      message?: string,
-      choices?: Parameters<Turn['pause']>[2],
-      replyToMessageId?: string,
-    ) => {
+    const pause: Turn['pause'] = async (reason, message, choices, options) => {
+      if (reason === 'question') {
+        if (!splitQuestion(message ?? '').lead) answerFirst(true);
+        await readFirst();
+      }
       if (browsed) {
         const hold = computer.hold(browserId, true);
         if (reason === 'browser') await hold;
@@ -500,29 +530,12 @@ export function createAgentRuntime(dependencies: {
       status = reason === 'credentials' ? 'waiting_credentials' : 'waiting_user';
       waitingFor = reason === 'browser' ? 'question' : reason;
       waitingMessage = message;
-      waitingReplyTo = reason === 'question' ? replyToMessageId : undefined;
+      waitingReplyTo = reason === 'question' ? options?.replyToMessageId : undefined;
+      waitingPresentation = reason === 'question' ? options?.presentation : undefined;
       answerChoices = reason === 'question' ? choices : undefined;
       if (reason === 'browser') handoffBrowserId = browserId;
       stopped = true;
       abortSession();
-    };
-    const pause: Turn['pause'] = async (reason, message, choices, options) => {
-      if (reason === 'question') {
-        if (!options?.answered && !splitQuestion(message ?? '').lead) answerFirst(true);
-        if (options?.answered && options.deferred && (await unread())) return false;
-        await readFirst();
-      }
-      if (options?.deferred) {
-        deferredPause = {
-          reason,
-          message,
-          choices,
-          replyToMessageId: options.replyToMessageId,
-        };
-        return true;
-      }
-      deferredPause = undefined;
-      await commitPause(reason, message, choices, options?.replyToMessageId);
       return true;
     };
     const confirm = async (result: unknown) => {
@@ -708,6 +721,7 @@ export function createAgentRuntime(dependencies: {
           status: 'succeeded' | 'failed' | 'cancelled';
           output?: unknown;
           error?: string;
+          failure?: MessageFailure;
         }) =>
           observe({
             execution: source,
@@ -838,7 +852,13 @@ export function createAgentRuntime(dependencies: {
                   browserFailure ?? (error instanceof Error ? error.message : String(error)),
                 ),
               );
-          end({ status: signal.aborted ? 'cancelled' : 'failed', error: failure });
+          end({
+            status: signal.aborted ? 'cancelled' : 'failed',
+            error: failure,
+            ...(name === 'send_message' && !signal.aborted
+              ? { failure: error instanceof MessageRejectedError ? error.reason : 'delivery' }
+              : {}),
+          });
           if (
             !signal.aborted &&
             !stopped &&
@@ -1022,6 +1042,13 @@ export function createAgentRuntime(dependencies: {
                 if (browserTools.has(name)) await take();
                 assertActive();
                 const admitted = deferred || orderedTools.has(name) ? admission() : undefined;
+                const rejected = (card: boolean, message: string) =>
+                  name === 'send_message'
+                    ? new MessageRejectedError(
+                        card ? 'invalid_presentation' : 'invalid_arguments',
+                        message,
+                      )
+                    : new Error(message);
                 const run = () =>
                   guard(
                     name,
@@ -1033,32 +1060,47 @@ export function createAgentRuntime(dependencies: {
                           error &&
                           {
                             NodPresentation: presentationInputSchema,
+                            NodPickPresentation: presentationInputSchema,
                             NodSourceRead: sourceReadSchema,
                             NodProactiveIssue: proactiveUpdateSchema,
                           }[error.schema[Kind]];
                         if (schema) {
+                          const isCard =
+                            error.schema[Kind] === 'NodPresentation' ||
+                            error.schema[Kind] === 'NodPickPresentation';
                           const parsed = schema.safeParse(
-                            error.schema[Kind] === 'NodPresentation'
-                              ? normalizePresentationInput(error.value)
-                              : error.value,
+                            isCard ? normalizePresentationInput(error.value) : error.value,
                           );
-                          const issue = !parsed.success ? parsed.error.issues[0] : undefined;
-                          if (issue) {
-                            const problem = `${[error.path, ...issue.path].join('/')}: ${issue.message}`;
+                          if (error.schema[Kind] === 'NodPickPresentation' && parsed.success)
+                            throw rejected(
+                              true,
+                              'ask_user presentation must be items, compare, or flights. Send other cards with send_message.',
+                            );
+                          const issues = new Map<string, string>();
+                          for (const issue of parsed.success ? [] : parsed.error.issues) {
+                            const at = [error.path, ...issue.path].join('/');
+                            if (!issues.has(at) && issues.size < 5) issues.set(at, issue.message);
+                          }
+                          if (issues.size) {
+                            const problem = [...issues]
+                              .map(([at, message]) => `${at}: ${message}`)
+                              .join('; ');
                             const textOnly = progress.rejected(name)
                               ? withoutCard(error, params)
                               : undefined;
                             if (textOnly && Value.Check(parameters, textOnly))
                               return withNote(
                                 await execute(textOnly),
-                                `The message was delivered without its card, because the card was still invalid at ${problem}. Do not send it again. Read visual-replies before the next card.`,
+                                `The message was delivered with the card's content as plain text, because the card was still invalid at ${problem}. Do not send it again. Read visual-replies before the next card.`,
                               );
-                            throw new Error(
-                              `Invalid ${name} arguments at ${problem}${error.schema[Kind] === 'NodPresentation' ? `. Correct the presentation and call ${name} again; read visual-replies for its current schema.` : ''}`,
+                            throw rejected(
+                              isCard,
+                              `Invalid ${name} arguments at ${problem}${isCard ? `. Correct the presentation and call ${name} again; read visual-replies for its current schema.` : ''}`,
                             );
                           }
                         }
-                        throw new Error(
+                        throw rejected(
+                          false,
                           `Invalid ${name} arguments${error ? ` at ${error.path || '/'}: ${error.message}` : ''}.`,
                         );
                       }
@@ -1127,6 +1169,7 @@ export function createAgentRuntime(dependencies: {
           manage: async (action: string, args: Record<string, unknown>) => {
             const result = await context.manage(action, args, admissions.getStore()?.admit);
             signal.throwIfAborted();
+            if (action === 'schedule_record_observation') scheduleObserved = true;
             if (action === 'memory_forget' || action === 'memory_control')
               context.memoryBrief = undefined;
             return result;
@@ -1318,7 +1361,7 @@ export function createAgentRuntime(dependencies: {
           children.add(child);
           assertActive();
           await child.prompt(
-            `${currentUserTime(context.timeZone)}\nYou are a subagent doing one part of the owner's request: ${title}\n${instruction}\nBe fast and focused: you have at most ${maxChildSteps} tool steps and ${Math.round(childTimeoutMs / 1000)} seconds. Use web_search, fetch_content or a few targeted browser steps; if a site blocks you or takes more than 2–3 tries, report what you found so far instead of looping. Your working directory is ${childPath}. Write new files there.${requestedPath ? ` Save the requested file at ${JSON.stringify(requestedPath)} before answering.` : ''} The shared workspace is ${workspace.path}. Give complete file paths in your answer. Return any question or browser blocker to the parent agent. Do not hand your browser to the owner. Your final answer goes back to the parent agent, so include every result it needs.`,
+            `${currentUserTime(context.timeZone)}\nYou are a subagent doing one part of the owner's request: ${title}\n${instruction}\nBe fast and focused: you have at most ${maxChildSteps} tool steps and ${Math.round(childTimeoutMs / 1000)} seconds. Use web_search, fetch_content or a few targeted browser steps. When fetch_content cannot read a site the task names, open it in the browser before you report; if a site blocks you or takes more than 2–3 tries, report what you found so far instead of looping. Your working directory is ${childPath}. Write new files there.${requestedPath ? ` Save the requested file at ${JSON.stringify(requestedPath)} before answering.` : ''} The shared workspace is ${workspace.path}. Give complete file paths in your answer. Return any question or browser blocker to the parent agent. Do not hand your browser to the owner. Your final answer goes back to the parent agent, so include every result it needs.`,
             [],
           );
           const childFailure = childProgress.failure(dependencies.redactError ?? String);
@@ -1477,6 +1520,7 @@ export function createAgentRuntime(dependencies: {
         return files.length ? { files, fallback } : undefined;
       };
       await context.emit('agent_start', 'Main agent', { execution });
+      let compactedDuringTurn = false;
       const opening = agent.open({
         ...execution,
         ...(context.model ? { model: context.model } : {}),
@@ -1500,17 +1544,6 @@ export function createAgentRuntime(dependencies: {
         timeZone: context.timeZone,
         runTool: sandboxTool(execution, workspace.path),
         shouldStop: (results) => {
-          if (deferredPause && !results?.some((result) => result.error !== undefined)) {
-            const pending = deferredPause;
-            deferredPause = undefined;
-            pausePromise = commitPause(
-              pending.reason,
-              pending.message,
-              pending.choices,
-              pending.replyToMessageId,
-            );
-            return true;
-          }
           if (stopped || finalDelivered) return true;
           if (progress.stopped(results)) return true;
           if (checkInBlocked) checkInStrikes++;
@@ -1519,7 +1552,7 @@ export function createAgentRuntime(dependencies: {
         },
         nextMessages:
           takeMessages &&
-          (async () => {
+          (async (step?: { ending: boolean }) => {
             const budget = { left: imageBudget };
             const messages = [];
             const incoming = await takeMessages();
@@ -1561,10 +1594,21 @@ export function createAgentRuntime(dependencies: {
               );
               void pendingReplies.catch(() => {});
             }
+            const language =
+              step?.ending && !incoming.length ? undefined : await context.currentLanguage?.();
+            if (language?.owner && language.owner.at !== context.conversationLanguage?.owner?.at) {
+              context.conversationLanguage = language;
+              if (!incoming.length)
+                messages.push({ text: instruct(languageInstruction(language)), images: [] });
+            }
             return messages;
           }),
         onEvent: (event) => {
           countUsage(event);
+          if (event.type === 'provider_usage' && event.usage.operation === 'compaction') {
+            compactedDuringTurn = true;
+            forgetSentMemory(sessionId, sentMemory);
+          }
           if (
             finalDelivered &&
             ['message_start', 'text_delta', 'thinking', 'message_end', 'final'].includes(event.type)
@@ -1644,6 +1688,7 @@ export function createAgentRuntime(dependencies: {
             modelError = undefined;
             modelIncomplete = undefined;
             if (context.taskContext) taskResult = event.text;
+            finalText = event.text;
             answered ||= Boolean(event.text.trim());
           }
           if (stopped || !speaks) return;
@@ -1666,6 +1711,17 @@ export function createAgentRuntime(dependencies: {
       const resumed = session.resumed;
       const compact = session.compactContext === true;
       const { images, omitted, analysis } = await inline(context.attachments, context.prompt);
+      const memoryMode =
+        context.proactivity || context.scheduleCache || context.automatic
+          ? 'skip'
+          : resumed
+            ? 'reuse'
+            : 'record';
+      if (compact) forgetSentMemory(sessionId, sentMemory);
+      const preparedMemory =
+        !compact && context.memoryBrief
+          ? prepareSentMemory(sessionId, context.memoryBrief, memoryMode, sentMemory)
+          : undefined;
       const requestContext = compact
         ? {
             ...context,
@@ -1674,7 +1730,12 @@ export function createAgentRuntime(dependencies: {
             tasks: [],
             memoryBrief: context.memoryBrief && compactMemory(context.memoryBrief),
           }
-        : context;
+        : preparedMemory
+          ? {
+              ...context,
+              memoryBrief: preparedMemory.brief,
+            }
+          : context;
       const observer = context.proactivity
         ? observerInstruction(
             requestContext,
@@ -1704,6 +1765,36 @@ export function createAgentRuntime(dependencies: {
             prompt: context.audioCaption ?? context.prompt,
           }
         : requestContext;
+      const paused = () =>
+        `Paused at the ${dollars(context.checkIn!.budgetUsd)} check-in. Reply to keep going.`;
+      const settlePrompt = async () => {
+        await pendingReplies;
+        signal.throwIfAborted();
+        const toolFailure = progress.failure(dependencies.redactError ?? String);
+        if (toolFailure) throw toolFailure;
+        if (modelError)
+          throw Object.assign(
+            new (contextExhausted ? ContextLimitError : ModelRequestError)(
+              `The model request failed: ${(dependencies.redactError ?? String)(modelError)}`,
+            ),
+            { failure: modelFailure },
+          );
+        if (modelIncomplete === 'context' && status === 'succeeded')
+          throw new ContextLimitError(
+            `The model response was cut off because its context is full. Choose a model with a larger context in ${appPages['/settings/models']}.`,
+          );
+        if (modelIncomplete && status === 'succeeded')
+          throw new OutputLimitError(
+            `The model response was cut off at its output limit. Say continue to pick up where it stopped, or choose a model with a larger output limit in ${appPages['/settings/models']}.`,
+          );
+        if (stopped && status === 'succeeded') throw new Error('The turn was stopped.');
+        if (status === 'succeeded' && (context.proactivity ? overBudget() : checkInStopped)) {
+          status = 'waiting_user';
+          waitingFor = 'question';
+          waitingMessage = paused();
+          waitingReplyTo = undefined;
+        }
+      };
       await session!.prompt(
         audio
           ? instruct(firstInstruction(nativeContext, resumed && !compact, omitted, analysis))
@@ -1712,46 +1803,55 @@ export function createAgentRuntime(dependencies: {
         audio,
         audio ? undefined : (observer?.stable ?? scheduled?.stable),
       );
-      await pendingReplies;
-      await pausePromise;
-      if (deferredPause && !stopped) {
-        const pending = deferredPause;
-        deferredPause = undefined;
-        await commitPause(
-          pending.reason,
-          pending.message,
-          pending.choices,
-          pending.replyToMessageId,
-        );
+      await settlePrompt();
+      if (
+        context.scheduledRun &&
+        !context.proactivity &&
+        !speaks &&
+        status === 'succeeded' &&
+        !stopped &&
+        !reported &&
+        !scheduleObserved
+      ) {
+        const undelivered = finalText.trim();
+        if (undelivered && !isQuietScheduleSignal(undelivered)) {
+          finalText = '';
+          answered = false;
+          let nudgeSucceeded = false;
+          try {
+            await session!.prompt(
+              instruct(
+                'You ended this scheduled run with plain text instead of calling send_message, so nothing was sent to the owner.\nIf this schedule asks for a delivery in every run (such as a briefing, digest, reminder or report) or found an alert, useful result or blocker the owner asked for, call send_message now with the complete message for the owner, or ask_user when blocked on a necessary question. Otherwise—when this is a watch, check-in or background action with nothing to send—reply with NO_REPLY and call no tools.',
+              ),
+              [],
+              undefined,
+              observer?.stable ?? scheduled?.stable,
+            );
+            await settlePrompt();
+            nudgeSucceeded = true;
+          } catch (error) {
+            if (stopped || signal.aborted) throw error;
+            modelError = undefined;
+            modelIncomplete = undefined;
+            contextExhausted = false;
+          }
+          if (status === 'succeeded' && !stopped && !reported && !scheduleObserved) {
+            if (!nudgeSucceeded) await deliverReply(undelivered);
+            else {
+              const retryText = finalText.trim();
+              if (retryText && !isQuietNudgeReply(retryText)) await deliverReply(retryText);
+            }
+          }
+        }
       }
-      signal.throwIfAborted();
-      const toolFailure = progress.failure(dependencies.redactError ?? String);
-      if (toolFailure) throw toolFailure;
-      const paused = () =>
-        `Paused at the ${dollars(context.checkIn!.budgetUsd)} check-in. Reply to keep going.`;
-      if (modelError)
-        throw Object.assign(
-          new (contextExhausted ? ContextLimitError : ModelRequestError)(
-            `The model request failed: ${(dependencies.redactError ?? String)(modelError)}`,
-          ),
-          { failure: modelFailure },
-        );
-      if (modelIncomplete === 'context' && status === 'succeeded')
-        throw new ContextLimitError(
-          `The model response was cut off because its context is full. Choose a model with a larger context in ${appPages['/settings/models']}.`,
-        );
-      if (modelIncomplete && status === 'succeeded')
-        throw new OutputLimitError(
-          `The model response was cut off at its output limit. Say continue to pick up where it stopped, or choose a model with a larger output limit in ${appPages['/settings/models']}.`,
-        );
-      if (stopped && status === 'succeeded') throw new Error('The turn was stopped.');
-      if (status === 'succeeded' && (context.proactivity ? overBudget() : checkInStopped)) {
-        status = 'waiting_user';
-        waitingFor = 'question';
-        waitingMessage = paused();
-        waitingReplyTo = undefined;
-      }
-      if (!context.proactivity && status === 'succeeded' && !answered && !reported && lastNote)
+      if (
+        speaks &&
+        !context.proactivity &&
+        status === 'succeeded' &&
+        !answered &&
+        !reported &&
+        lastNote
+      )
         await deliverReply(lastNote);
       const result =
         context.taskContext && taskResult && taskResult.trim() !== lastReply
@@ -1766,6 +1866,7 @@ export function createAgentRuntime(dependencies: {
           : '';
       waitingForUser = status !== 'succeeded';
       completed = true;
+      if (!compactedDuringTurn) preparedMemory?.commit();
       return {
         status,
         ...(result ? { result } : {}),
@@ -1774,6 +1875,7 @@ export function createAgentRuntime(dependencies: {
         ...(waitingFor ? { waitingFor } : {}),
         ...(waitingMessage ? { message: waitingMessage } : {}),
         ...(waitingMessage && waitingReplyTo ? { replyToMessageId: waitingReplyTo } : {}),
+        ...(waitingPresentation ? { presentation: waitingPresentation } : {}),
         ...(answerChoices ? { answerChoices } : {}),
         ...(handoffBrowserId ? { handoffBrowserId } : {}),
       };
