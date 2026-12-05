@@ -13,10 +13,11 @@ import {
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { remarkLinkDestinations } from '../lib/markdown';
-import { Download, ExternalLink, FileText, Folder } from './icons';
+import { ExternalLink, FileText, Folder } from './icons';
 import { safeMessageLink } from '../lib/message-links';
 import { formatNumber } from '../lib/date-format';
 import { fileSize, textPreviewBytes } from '../lib/attachment-kind';
+import { csvDelimiter, expandedBytes, expandedSize } from '../lib/convert';
 import { ownedArtifactUrl } from '../lib/attachment-url';
 import type { ImagePreview } from './attachment-images';
 import { FileGlyph } from './attachment-glyph';
@@ -29,7 +30,6 @@ import {
   sandboxedDocument,
 } from './attachment-frame';
 import { SlidesView } from './attachment-slides';
-import { Button, Skeleton } from './ui';
 import { Tabs } from './tabs';
 
 type DataKind =
@@ -61,38 +61,8 @@ const limits: Record<DataKind, number> = {
 const WorkflowCanvas = lazy(() => import('./n8n-canvas'));
 const numberLike = /^[-+(]?[$€£¥]?\s?\d[\d,.\s]*%?\)?(?:\s?[$€£¥]|\s?[A-Z]{3})?$/;
 
-export function PreviewUnavailable({
-  item,
-  message = 'Preview unavailable',
-}: {
-  item: ImagePreview;
-  message?: string;
-}) {
-  return (
-    <div className="artifact-empty" role="status">
-      <FileGlyph name={item.name} mimeType={item.mimeType ?? ''} size={32} />
-      <span>{message}</span>
-      {item.downloadUrl && ownedArtifactUrl(item.downloadUrl) && (
-        <Button variant="outline" size="sm" asChild>
-          <a href={item.downloadUrl} download={item.name}>
-            <Download size={16} aria-hidden="true" />
-            Download
-          </a>
-        </Button>
-      )}
-    </div>
-  );
-}
-
-export function PreviewLoading() {
-  return (
-    <div className="artifact-loading" role="status" aria-label="Loading preview">
-      {[72, 88, 64, 80, 46].map((width) => (
-        <Skeleton key={width} style={{ width: `${width}%` }} />
-      ))}
-    </div>
-  );
-}
+import { PreviewLoading, PreviewUnavailable } from './attachment-status';
+export { PreviewLoading, PreviewUnavailable };
 
 function SpreadsheetLink({ href }: { href: string }) {
   const host = new URL(href).hostname;
@@ -168,38 +138,6 @@ function parseCsv(text: string, delimiter: string) {
     if (rows.length < previewRows) rows.push([...row, cell].slice(0, previewColumns));
   }
   return { rows, total };
-}
-
-function csvDelimiter(text: string, name: string, mimeType: string) {
-  if (/\.tsv$/i.test(name) || mimeType.includes('tab-separated')) return '\t';
-  const counts: Record<string, number> = { ',': 0, ';': 0, '\t': 0 };
-  const quotedBoundaries = { ...counts };
-  let afterQuotedField = -1;
-  let quoted = false;
-  let fieldStart = true;
-  for (let index = 0; index < text.length; index++) {
-    const char = text[index];
-    if (quoted) {
-      if (char === '"') {
-        if (text[index + 1] === '"') index++;
-        else {
-          quoted = false;
-          afterQuotedField = index + 1;
-        }
-      }
-    } else if (char === '\r' || char === '\n') break;
-    else if (char === ',' || char === ';' || char === '\t') {
-      counts[char]++;
-      if (index === afterQuotedField || text[index + 1] === '"') quotedBoundaries[char]++;
-      fieldStart = true;
-    } else {
-      quoted = fieldStart && char === '"';
-      fieldStart = false;
-    }
-  }
-  return Object.keys(counts).sort(
-    (a, b) => counts[b] - counts[a] || quotedBoundaries[b] - quotedBoundaries[a],
-  )[0];
 }
 
 function columnName(index: number) {
@@ -365,20 +303,6 @@ async function readWorkbook(buffer: ArrayBuffer): Promise<Sheet[]> {
 }
 
 type Entry = { path: string; parts: string[]; folder: boolean; size: number };
-
-async function expandedSize(data: ArrayBuffer) {
-  const bytes = new Uint8Array(data);
-  if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) return 0;
-  const { unzipSync } = await import('fflate');
-  let total = 0;
-  unzipSync(bytes, {
-    filter: (file) => {
-      total += file.originalSize;
-      return false;
-    },
-  });
-  return total;
-}
 
 async function readArchive(buffer: ArrayBuffer) {
   const { unzipSync } = await import('fflate');
@@ -573,7 +497,7 @@ export default function AttachmentData({
         if (data.byteLength > limits[kind]) throw new Error('File too large');
         if (
           ['spreadsheet', 'document', 'presentation'].includes(kind) &&
-          (await expandedSize(data)) > 200_000_000
+          (await expandedSize(data)) > expandedBytes
         )
           throw new Error('File too large');
         const next =
