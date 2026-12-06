@@ -13378,6 +13378,7 @@ const busyReply = (headers: Record<string, string> = {}) =>
   Response.json({ error: 'installation_busy' }, { status: 429, headers });
 
 test('connection service refusals pause the install from Retry-After or a growing wait, and writes are never retried', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const service = await connectionServiceFixture(t);
   const waited = () => {
     const wait = service.provider.connectionBackoff!();
@@ -13400,6 +13401,7 @@ test('connection service refusals pause the install from Retry-After or a growin
   service.reply(() => Response.json({ error: 'service_unavailable' }, { status: 503 }));
   const growth = [];
   for (let attempt = 0; attempt < 7; attempt++) {
+    if (attempt) t.mock.timers.tick(waited()! * 1000);
     await assert.rejects(service.send());
     growth.push(waited());
   }
@@ -13430,6 +13432,7 @@ test('connection service refusals pause the install from Retry-After or a growin
   const concurrent = await Promise.allSettled([1, 2, 3, 4].map(() => service.send()));
   assert.ok(concurrent.every((outcome) => outcome.status === 'rejected'));
   assert.equal(waited(), 60);
+  t.mock.timers.tick(60_000);
   service.reply(() => busyReply());
   await assert.rejects(service.send());
   assert.equal(waited(), 120);
@@ -13497,6 +13500,28 @@ test('connection service refusals pause the install from Retry-After or a growin
   stale.open(1);
   assert.deepEqual(await Promise.all(before), ['refused', 'refused']);
   assert.equal(waited(), 60);
+});
+
+test('refusals of requests sent during a pause leave the pause as the first refusal set it', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const service = await connectionServiceFixture(t);
+  const waited = () => {
+    const wait = service.provider.connectionBackoff!();
+    return wait && Math.round((wait.until - Date.now()) / 1000);
+  };
+  service.reply(() => Response.json({ error: 'security_service_unavailable' }, { status: 503 }));
+  const session = await service.provider.createSession('fixture-owner', {
+    gmail: 'ca_fixture_wait',
+  });
+  await assert.rejects(session.execute('GMAIL_FETCH_EMAILS', {}, 'ca_fixture_wait'));
+  assert.equal(waited(), 60);
+  await assert.rejects(service.provider.deleteSession(session.id));
+  for (let attempt = 0; attempt < 4; attempt++) await assert.rejects(service.send());
+  assert.equal(waited(), 60);
+  assert.equal(service.provider.connectionBackoff!()?.code, 'security_service_unavailable');
+  t.mock.timers.tick(60_000);
+  await assert.rejects(service.send());
+  assert.equal(waited(), 120);
 });
 
 test('a refused file upload keeps the connection service reason in the pause', async (t) => {
