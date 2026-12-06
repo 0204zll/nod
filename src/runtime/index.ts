@@ -1088,7 +1088,9 @@ export function createAgentRuntime(dependencies: {
                     },
                     { additionalProperties: false },
                   )
-                : tool.parameters;
+                : name === 'send_message' && !context.background
+                  ? Type.Omit(tool.parameters, ['scheduleCompleted'])
+                  : tool.parameters;
             const deferredByRole = coordinator && (name === 'computer' || name === 'files');
             const eager = Boolean(tool.eager && !deferredByRole);
             const deferred = (tool as Partial<Pick<AgentTool, 'deferred'>>).deferred;
