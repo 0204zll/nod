@@ -213,6 +213,7 @@ export const approvalCases = inParts(
     let browserControls = [{ role: 'button', name: 'Authorize payment' }];
     let calendarBrowser: Pick<Computer, 'act' | 'currentPage'> | undefined;
     let calendarReview: ((input: object) => unknown) | undefined;
+    let sendReview: ((responseSchema: unknown) => unknown) | undefined;
     let browserWording: ((input: Record<string, any>) => unknown) | undefined;
     let dialogOpen = false;
     let formTarget = 'https://bank.example.test/transfer/send';
@@ -341,6 +342,13 @@ export const approvalCases = inParts(
           Object(input.action).name === 'NOD_workspace_command'
         )
           return workspaceReview(input);
+        if (
+          task === 'review' &&
+          sendReview &&
+          'action' in input &&
+          Object(input.action).name === 'GMAIL_SEND_EMAIL'
+        )
+          return sendReview(responseSchema);
         if (task === 'review' && 'reply' in input) {
           smallReplies.push(input);
           report?.({
@@ -2691,6 +2699,55 @@ export const approvalCases = inParts(
                 appRefusal = undefined;
               },
             );
+
+            await t.test('a refused scheduled write is sent once and never retried', async () => {
+              appRefusal = { status: 503, code: 'security_service_unavailable' };
+              const cited: string[] = [];
+              sendReview = (schema) => {
+                const source = z
+                  .object({
+                    properties: z.object({
+                      source: z.object({
+                        anyOf: z.tuple([z.object({ enum: z.array(z.string()) })], z.unknown()),
+                      }),
+                    }),
+                  })
+                  .parse(schema)
+                  .properties.source.anyOf[0].enum.find((entry) => entry !== 'read');
+                if (source) cited.push(source);
+                return { run: Boolean(source), source: source ?? null, rule: false };
+              };
+              const before = executedApps.filter((action) => action === 'GMAIL_SEND_EMAIL').length;
+              const writes = integrationFixture.writes.length;
+              const prompt = `Synthetic retry write ${randomUUID()}`;
+              plans.set(prompt, {
+                tool: 'apps',
+                action: 'GMAIL_SEND_EMAIL',
+                args: {
+                  recipient_email: 'retry-write@example.test',
+                  subject: 'Synthetic scheduled summary',
+                  body: 'Synthetic scheduled body.',
+                },
+              });
+              try {
+                const turn = await enqueueTurn(prompt, {
+                  source: 'task',
+                  parentTurnId: parent,
+                  background: true,
+                });
+                await waitFor(turn, 'succeeded|failed');
+                await delay(200);
+                assert.equal(
+                  executedApps.filter((action) => action === 'GMAIL_SEND_EMAIL').length,
+                  before + 1,
+                );
+                assert.equal(integrationFixture.writes.length, writes);
+                assert.equal(cited.length, 1);
+              } finally {
+                sendReview = undefined;
+                appRefusal = undefined;
+              }
+            });
 
             await t.test('Stop during the wait aborts without retrying', async () => {
               appRefusal = { status: 503, code: 'security_service_unavailable' };
