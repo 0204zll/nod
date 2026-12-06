@@ -49,6 +49,10 @@ import {
   IntegrationConnectionError,
   IntegrationInboxTransientError,
   IntegrationPermissionError,
+  awaitScheduledReadRetry,
+  randomScheduledReadRetryDelayMs,
+  scheduledReadRetryDelayMaxMs,
+  scheduledReadRetryDelayMinMs,
   type IntegrationFile,
   type IntegrationProvider,
   type IntegrationService,
@@ -13497,6 +13501,45 @@ test('connection service refusals pause the install from Retry-After or a growin
   stale.open(1);
   assert.deepEqual(await Promise.all(before), ['refused', 'refused']);
   assert.equal(waited(), 60);
+});
+
+test('a scheduled read retry delay is drawn uniformly within bounds and is not forced to one value', () => {
+  const draws = Array.from({ length: 200 }, () => randomScheduledReadRetryDelayMs());
+  for (const value of draws) {
+    assert.ok(value >= scheduledReadRetryDelayMinMs);
+    assert.ok(value <= scheduledReadRetryDelayMaxMs);
+  }
+  assert.ok(new Set(draws).size > 1);
+  assert.equal(
+    randomScheduledReadRetryDelayMs(() => 0),
+    scheduledReadRetryDelayMinMs,
+  );
+  assert.equal(
+    randomScheduledReadRetryDelayMs(() => 1),
+    scheduledReadRetryDelayMaxMs,
+  );
+});
+
+test('the scheduled read retry wait fires only after its delay and is cut short by an abort', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let fired = false;
+  const waited = awaitScheduledReadRetry(10_000).then(() => {
+    fired = true;
+  });
+  t.mock.timers.tick(9_999);
+  await Promise.resolve();
+  assert.equal(fired, false);
+  t.mock.timers.tick(1);
+  await waited;
+  assert.equal(fired, true);
+  t.mock.timers.reset();
+  const controller = new AbortController();
+  const aborted = awaitScheduledReadRetry(10_000, controller.signal);
+  controller.abort(new Error('Synthetic stop.'));
+  await assert.rejects(aborted, /Synthetic stop\./);
+  const preAborted = new AbortController();
+  preAborted.abort(new Error('Already stopped.'));
+  await assert.rejects(awaitScheduledReadRetry(10_000, preAborted.signal), /Already stopped\./);
 });
 
 test('a refused file upload keeps the connection service reason in the pause', async (t) => {
