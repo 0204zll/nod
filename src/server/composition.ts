@@ -663,7 +663,7 @@ export function createDefaultAdapters(
   };
 }
 
-function appReadRefusalStatus(error: unknown): 429 | 503 | undefined {
+function appReadRefusal(error: unknown): { coded: boolean } | undefined {
   const refusal = z
     .object({
       upstreamStatus: z.number().optional(),
@@ -674,7 +674,7 @@ function appReadRefusalStatus(error: unknown): 429 | 503 | undefined {
   if (!refusal.success) return undefined;
   const status = refusal.data.upstreamStatus ?? refusal.data.status;
   if (status !== 429 && status !== 503) return undefined;
-  return connectionCode(refusal.data.code) ? status : undefined;
+  return { coded: connectionCode(refusal.data.code) !== undefined };
 }
 
 const devTools = developmentMode && !desktopMode;
@@ -2654,17 +2654,20 @@ async function initializeApplication(
               work,
             );
           } catch (error) {
-            if (!scheduled || work !== 'background' || appReadRefusalStatus(error) === undefined)
-              throw error;
-            if (await turnStartedSideEffect(turn.turnId))
-              throw new ScheduledAppReadError(safeIntegrationFailure(error));
+            const refusal = scheduled && work === 'background' ? appReadRefusal(error) : undefined;
+            if (!refusal) throw error;
+            const unresolved = new ScheduledAppReadError(safeIntegrationFailure(error));
+            if (
+              !refusal.coded ||
+              (await turnStartedSideEffect(turn.turnId)) ||
+              !(await confirmScheduledReadRetryIsReadOnly(input, options.signal))
+            )
+              throw unresolved;
             await awaitScheduledReadRetry(
               adapters.scheduledReadRetryDelayMs?.() ?? randomScheduledReadRetryDelayMs(),
               options.signal,
             );
-            if (await turnStartedSideEffect(turn.turnId))
-              throw new ScheduledAppReadError(safeIntegrationFailure(error));
-            if (!(await confirmScheduledReadRetryIsReadOnly(input, options.signal))) throw error;
+            if (await turnStartedSideEffect(turn.turnId)) throw unresolved;
             try {
               return await integrations.execute(
                 ownerId,
@@ -2676,9 +2679,9 @@ async function initializeApplication(
                 'read',
               );
             } catch (retried) {
-              throw appReadRefusalStatus(retried) === undefined
-                ? retried
-                : new ScheduledAppReadError(safeIntegrationFailure(retried));
+              throw appReadRefusal(retried)
+                ? new ScheduledAppReadError(safeIntegrationFailure(retried))
+                : retried;
             }
           }
         };

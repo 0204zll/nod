@@ -2675,7 +2675,7 @@ export const approvalCases = inParts(
                 parentTurnId: parent,
                 background: true,
               });
-              await waitFor(turn, 'succeeded|failed');
+              await waitFor(turn, 'failed');
               await delay(100);
               assert.equal(executedApps.length, before + 1);
               appRefusal = undefined;
@@ -2704,7 +2704,7 @@ export const approvalCases = inParts(
                     parentTurnId: parent,
                     background: true,
                   });
-                  await waitFor(turn, 'succeeded|failed');
+                  await waitFor(turn, 'failed');
                   await delay(100);
                   assert.equal(
                     executedApps.filter((value) => value === 'GMAIL_SEND_EMAIL').length,
