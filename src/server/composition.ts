@@ -3159,7 +3159,6 @@ async function initializeApplication(
             if (scheduled && work === 'background') {
               const refusal = z
                 .object({
-                  notRun: z.literal(true),
                   upstreamStatus: z.number().optional(),
                   status: z.number().optional(),
                 })

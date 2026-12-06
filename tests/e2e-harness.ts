@@ -258,10 +258,24 @@ async function serve() {
     throw new Error('Speech is not part of the scripted harness.');
   };
   const integration = createIntegrationFixture(`http://localhost:${port}`, () => {});
-  if (process.env.NOD_E2E_APP_OUTAGE === '1') {
+  const outage = process.env.NOD_E2E_APP_OUTAGE;
+  if (outage === 'session')
     integration.provider.createSession = async () => {
       throw new IntegrationConnectionError('unavailable', 'session', 503, 'service_unavailable');
     };
+  if (outage === 'search') {
+    const createSession = integration.provider.createSession.bind(integration.provider);
+    integration.provider.createSession = async (...args) => ({
+      ...(await createSession(...args)),
+      search: async () => {
+        throw Object.assign(
+          new Error(
+            'The app tool schemas could not be loaded: 503 {"error":"security_service_unavailable"}',
+          ),
+          { status: 503 },
+        );
+      },
+    });
   }
   const checker = {
     id: 'scripted-checker',
@@ -357,7 +371,7 @@ export async function startNod(
   options: {
     checker?: boolean;
     nodeEnv?: string;
-    appOutage?: boolean;
+    appOutage?: 'session' | 'search';
   } = {},
 ) {
   const base = new URL(process.env.TEST_DATABASE_URL!);
@@ -391,7 +405,7 @@ export async function startNod(
         PORT: String(port),
         NODE_ENV: options.nodeEnv ?? 'test',
         ...(options.checker ? { NOD_E2E_CHECKER: '1' } : {}),
-        ...(options.appOutage ? { NOD_E2E_APP_OUTAGE: '1' } : {}),
+        ...(options.appOutage ? { NOD_E2E_APP_OUTAGE: options.appOutage } : {}),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });

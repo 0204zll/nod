@@ -614,8 +614,12 @@ export function createComposioProvider(options: {
           };
         } catch (error) {
           signal?.throwIfAborted();
-          throw new Error(
-            `The app tool schemas could not be loaded: ${error instanceof Error ? error.message : String(error)}`,
+          const status = proxyRequestFailure(error, signal)?.status;
+          throw Object.assign(
+            new Error(
+              `The app tool schemas could not be loaded: ${error instanceof Error ? error.message : String(error)}`,
+            ),
+            status === undefined ? {} : { status },
           );
         }
       },
