@@ -53,9 +53,7 @@ test(
           } else {
             assert.match(
               run!.error ?? '',
-              outage === 'session'
-                ? /service_unavailable.*HTTP 503|HTTP 503.*service_unavailable/
-                : /503.*security_service_unavailable/,
+              /service_unavailable.*HTTP 503|HTTP 503.*service_unavailable/,
             );
             assert.match(run!.messageText ?? '', /Synthetic Gmail.*service_unavailable/);
             const notices = await nod.query<{ count: number }>(

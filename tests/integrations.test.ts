@@ -13442,20 +13442,24 @@ test('a refused file upload keeps the connection service reason in the pause', a
   assert.equal(service.provider.connectionBackoff!()?.code, 'installation_busy');
 });
 
-test('a refused tool search keeps the connection service status', async (t) => {
+test('a refused tool search or app request names the connection service reason and status', async (t) => {
   const service = await connectionServiceFixture(t);
   service.reply(() => Response.json({ error: 'security_service_unavailable' }, { status: 503 }));
   const session = await service.provider.createSession('fixture-owner', {
     gmail: 'ca_fixture_wait',
   });
-  await assert.rejects(
-    session.search('GMAIL_FETCH_EMAILS'),
-    (error: Error & { status?: number }) => {
+  for (const request of [
+    () => session.search('GMAIL_FETCH_EMAILS'),
+    () => session.execute('GMAIL_FETCH_EMAILS', {}, 'ca_fixture_wait'),
+  ])
+    await assert.rejects(request(), (error: Error & { status?: number }) => {
       assert.equal(error.status, 503);
-      assert.match(error.message, /security_service_unavailable/);
+      assert.match(
+        error.message,
+        /refused this request: security_service_unavailable\. HTTP 503\./,
+      );
       return true;
-    },
-  );
+    });
 });
 
 test(

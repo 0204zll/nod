@@ -268,11 +268,11 @@ async function serve() {
     integration.provider.createSession = async (...args) => ({
       ...(await createSession(...args)),
       search: async () => {
-        throw Object.assign(
-          new Error(
-            'The app tool schemas could not be loaded: 503 {"error":"security_service_unavailable"}',
-          ),
-          { status: 503 },
+        throw new IntegrationConnectionError(
+          'unavailable',
+          'session',
+          503,
+          'security_service_unavailable',
         );
       },
     });
