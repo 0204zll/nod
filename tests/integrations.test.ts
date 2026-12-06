@@ -13649,7 +13649,7 @@ test(
     ];
     await Promise.all(
       background().map((read) =>
-        assert.rejects(read, (error: Error & { status?: number }) => {
+        assert.rejects(read, (error: Error & { status?: number; code?: string }) => {
           assert.ok(
             error.message.includes(
               `rate limiting this install (installation_busy, HTTP 429), so Nod is not calling it until ${until}`,
@@ -13657,6 +13657,7 @@ test(
           );
           assert.match(error.message, /Do not retry this source now/);
           assert.equal(error.status, 429);
+          assert.equal(error.code, 'installation_busy');
           return true;
         }),
       ),
@@ -13746,9 +13747,10 @@ for (const [status, code] of [
           channel: 'C0SYNTHETIC',
           text: 'Synthetic update',
         }),
-        (error: Error & { notRun?: boolean; upstreamStatus?: number }) => {
+        (error: Error & { notRun?: boolean; upstreamStatus?: number; code?: string }) => {
           assert.match(error.message, new RegExp(`${code}. HTTP ${status}`));
           assert.equal(error.upstreamStatus, status);
+          assert.equal(error.code, code);
           assert.equal(error.notRun, true);
           return true;
         },

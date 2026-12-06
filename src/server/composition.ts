@@ -55,6 +55,7 @@ import {
   ScheduledAppReadError,
   awaitScheduledReadRetry,
   randomScheduledReadRetryDelayMs,
+  connectionCode,
   type IntegrationProvider,
 } from '../ports/integrations.ts';
 import { hasWorkspaceFiles, saveIntegrationFiles } from './integration-files.ts';
@@ -664,11 +665,16 @@ export function createDefaultAdapters(
 
 function appReadRefusalStatus(error: unknown): 429 | 503 | undefined {
   const refusal = z
-    .object({ upstreamStatus: z.number().optional(), status: z.number().optional() })
+    .object({
+      upstreamStatus: z.number().optional(),
+      status: z.number().optional(),
+      code: z.string().optional(),
+    })
     .safeParse(error);
   if (!refusal.success) return undefined;
   const status = refusal.data.upstreamStatus ?? refusal.data.status;
-  return status === 429 || status === 503 ? status : undefined;
+  if (status !== 429 && status !== 503) return undefined;
+  return connectionCode(refusal.data.code) ? status : undefined;
 }
 
 const devTools = developmentMode && !desktopMode;
@@ -2620,6 +2626,18 @@ async function initializeApplication(
         const origin = await turnOrigin(turn.turnId);
         const readWork = origin?.source === 'user' ? 'read' : 'background';
         const scheduled = origin?.source === 'schedule';
+        const confirmScheduledReadRetryIsReadOnly = async (
+          input: Record<string, unknown>,
+          signal: AbortSignal,
+        ) => {
+          if (action === 'SEARCH_TOOLS') return true;
+          try {
+            return await trust.readOnly(action, input, {}, signal);
+          } catch (error) {
+            if (signal.aborted) throw error;
+            return false;
+          }
+        };
         const executeApp = async (
           input: Record<string, unknown>,
           binding: string | undefined,
@@ -2646,6 +2664,7 @@ async function initializeApplication(
             );
             if (await turnStartedSideEffect(turn.turnId))
               throw new ScheduledAppReadError(safeIntegrationFailure(error));
+            if (!(await confirmScheduledReadRetryIsReadOnly(input, options.signal))) throw error;
             try {
               return await integrations.execute(
                 ownerId,
