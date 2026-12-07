@@ -1967,7 +1967,12 @@ export function createAgentRuntime(dependencies: {
               { execution },
             )
             .catch(() => {});
-        if (sessionId !== threadId && !waitingForUser && (browsed || context.resumed))
+        if (
+          sessionId !== threadId &&
+          !context.taskContext &&
+          !waitingForUser &&
+          (browsed || context.resumed)
+        )
           await computer.clear(browserId).catch(() => {});
         finished();
       }
