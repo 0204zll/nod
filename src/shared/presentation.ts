@@ -1294,11 +1294,12 @@ export function presentationText(value: Presentation) {
           [item.value, item.valueSub].filter(Boolean).join(' '),
           item.route &&
             [
-              `${[item.route.from.time, item.route.from.place].filter(Boolean).join(' ')} → ${[item.route.to.time, item.route.to.place, item.route.to.note].filter(Boolean).join(' ')}`,
+              `${[item.route.from.time, item.route.from.place, item.route.from.note].filter(Boolean).join(' ')} → ${[item.route.to.time, item.route.to.place, item.route.to.note].filter(Boolean).join(' ')}`,
               item.route.middle && `via ${item.route.middle.join(', ')}`,
             ]
               .filter(Boolean)
               .join(' '),
+          item.route?.duration,
           item.location && mapLocationUrl(item.location),
           item.url,
         ]
