@@ -367,6 +367,7 @@ async function serve() {
         }),
       }),
       integrations: integration.provider,
+      scheduledReadRetryDelayMs: () => 50,
       speech: { id: 'disabled', configured: false, synthesize: unavailable },
       keyStore: { id: 'scripted', configured: true, getKey: async () => key },
       model: { provider: 'openai', name: 'scripted', configured: true },

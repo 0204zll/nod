@@ -51,7 +51,13 @@ import {
 import { fileBytes } from '../shared/files.ts';
 import { localeRegion, timeZoneRegion } from '../shared/date-locale.ts';
 import type { ObservationProvider, ObservationSource } from '../ports/proactivity.ts';
-import { ScheduledAppReadError, type IntegrationProvider } from '../ports/integrations.ts';
+import {
+  ScheduledAppReadError,
+  awaitScheduledReadRetry,
+  randomScheduledReadRetryDelayMs,
+  connectionCode,
+  type IntegrationProvider,
+} from '../ports/integrations.ts';
 import { hasWorkspaceFiles, saveIntegrationFiles } from './integration-files.ts';
 import { privateEmailResult } from './integration-result.ts';
 import { createMailCheck } from './mail-check.ts';
@@ -132,7 +138,7 @@ import { createWorkAdmission, createWorkConsumers } from './work-admission.ts';
 import { createWritingStyleLearning } from './writing-style.ts';
 import { createChatVerification } from './chat-verification.ts';
 import { createAgentReactionService } from './agent-reactions.ts';
-import { createApprovals, turnOrigin } from './approvals.ts';
+import { createApprovals, turnOrigin, turnStartedSideEffect } from './approvals.ts';
 import { createCommunication, publicText } from './communication.ts';
 import { logFailure } from './failure-log.ts';
 import { createTrust } from './trust.ts';
@@ -253,6 +259,7 @@ export interface ApplicationAdapters {
   localSpeech?: LocalSpeechControls;
   speechInputFormat?: (voice: string | null) => 'wav' | undefined;
   integrations: IntegrationProvider;
+  scheduledReadRetryDelayMs?: () => number;
   observations?: ObservationProvider[];
   keyStore: CredentialKeyStore;
   trash?: Trash;
@@ -654,6 +661,20 @@ export function createDefaultAdapters(
       return models.current;
     },
   };
+}
+
+function appReadRefusal(error: unknown): { coded: boolean } | undefined {
+  const refusal = z
+    .object({
+      upstreamStatus: z.number().optional(),
+      status: z.number().optional(),
+      code: z.string().optional(),
+    })
+    .safeParse(error);
+  if (!refusal.success) return undefined;
+  const status = refusal.data.upstreamStatus ?? refusal.data.status;
+  if (status !== 429 && status !== 503) return undefined;
+  return { coded: connectionCode(refusal.data.code) !== undefined };
 }
 
 const devTools = developmentMode && !desktopMode;
@@ -2605,6 +2626,18 @@ async function initializeApplication(
         const origin = await turnOrigin(turn.turnId);
         const readWork = origin?.source === 'user' ? 'read' : 'background';
         const scheduled = origin?.source === 'schedule';
+        const confirmScheduledReadRetryIsReadOnly = async (
+          input: Record<string, unknown>,
+          signal: AbortSignal,
+        ) => {
+          if (action === 'SEARCH_TOOLS') return true;
+          try {
+            return await trust.readOnly(action, input, {}, signal);
+          } catch (error) {
+            if (signal.aborted) throw error;
+            return false;
+          }
+        };
         const executeApp = async (
           input: Record<string, unknown>,
           binding: string | undefined,
@@ -2621,20 +2654,35 @@ async function initializeApplication(
               work,
             );
           } catch (error) {
-            if (scheduled && work === 'background') {
-              const refusal = z
-                .object({
-                  upstreamStatus: z.number().optional(),
-                  status: z.number().optional(),
-                })
-                .safeParse(error);
-              if (refusal.success) {
-                const status = refusal.data.upstreamStatus ?? refusal.data.status;
-                if (status === 429 || status === 503)
-                  throw new ScheduledAppReadError(safeIntegrationFailure(error));
-              }
+            const refusal = scheduled && work === 'background' ? appReadRefusal(error) : undefined;
+            if (!refusal) throw error;
+            const unresolved = new ScheduledAppReadError(safeIntegrationFailure(error));
+            if (
+              !refusal.coded ||
+              (await turnStartedSideEffect(turn.turnId)) ||
+              !(await confirmScheduledReadRetryIsReadOnly(input, options.signal))
+            )
+              throw unresolved;
+            await awaitScheduledReadRetry(
+              adapters.scheduledReadRetryDelayMs?.() ?? randomScheduledReadRetryDelayMs(),
+              options.signal,
+            );
+            if (await turnStartedSideEffect(turn.turnId)) throw unresolved;
+            try {
+              return await integrations.execute(
+                ownerId,
+                action,
+                input,
+                turn,
+                options.signal,
+                binding,
+                'read',
+              );
+            } catch (retried) {
+              throw appReadRefusal(retried)
+                ? new ScheduledAppReadError(safeIntegrationFailure(retried))
+                : retried;
             }
-            throw error;
           }
         };
         if (action === 'SEARCH_TOOLS') {
