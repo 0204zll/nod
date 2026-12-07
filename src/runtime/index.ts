@@ -458,8 +458,8 @@ export function createAgentRuntime(dependencies: {
     let screened = false;
     const speaks = !context.proactivity && (!context.background || Boolean(context.taskContext));
     const isQuietScheduleSignal = (value: string) =>
-      /^\s*`?NO_REPLY`?(?:\b|$)/i.test(value) ||
-      (value.trim().length <= 200 && /\bNO_REPLY\b/i.test(value));
+      /^\s*`?NO_REPLY`?(?!@)(?:\b|$)/i.test(value) ||
+      (value.trim().length <= 200 && /\bNO_REPLY\b(?!@)/i.test(value));
     const isQuietNudgeReply = (value: string) => {
       if (isQuietScheduleSignal(value)) return true;
       const trimmed = value.trim();
