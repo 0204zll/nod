@@ -1211,7 +1211,10 @@ export function createChatSdkTransport(
       };
       for (const file of attachments) {
         if (unsent.includes(file)) continue;
-        if (input.channelId === 'telegram' && /^audio\/(ogg|mpeg|mp4)$/.test(file.mimeType)) {
+        if (
+          input.channelId === 'telegram' &&
+          /^audio\/(?:ogg|opus|mpeg|mp3|mp4|m4a|x-m4a|aac)(?:\s*;|$)/i.test(file.mimeType)
+        ) {
           const decoded = telegram!.decodeThreadId(input.threadId);
           const body = new FormData();
           body.set('chat_id', decoded.chatId);
@@ -1226,9 +1229,23 @@ export function createChatSdkTransport(
             unsent.push(file);
             continue;
           }
-          body.set('voice', new Blob([Uint8Array.from(bytes)], { type: file.mimeType }), file.name);
+          const baseMime = file.mimeType.split(';')[0]!.trim().toLowerCase();
+          const magic = Buffer.from(bytes.subarray(0, 4)).toString('latin1');
+          const opusOffset = 27 + (bytes[26] ?? 0);
+          const isOggOpus =
+            magic === 'OggS' &&
+            bytes.length >= opusOffset + 8 &&
+            Buffer.from(bytes.subarray(opusOffset, opusOffset + 8)).toString('latin1') ===
+              'OpusHead';
+          const asVoice = isOggOpus || (baseMime === 'audio/ogg' && magic !== 'RIFF');
+          const endpoint = asVoice ? 'sendVoice' : 'sendAudio';
+          body.set(
+            asVoice ? 'voice' : 'audio',
+            new Blob([Uint8Array.from(bytes)], { type: baseMime }),
+            file.name,
+          );
           const response = await request(
-            `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendVoice`,
+            `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${endpoint}`,
             { method: 'POST', body, signal: AbortSignal.timeout(60_000), redirect: 'error' },
           );
           if (!response.ok) {
