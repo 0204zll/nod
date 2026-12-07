@@ -1953,7 +1953,7 @@ test(
         const reply = 'A reply from Nod';
         await pool.query(
           `INSERT INTO messages(id,owner_id,role,text,thread_id,turn_id)
-         SELECT $1,owner_id,'assistant',$2,thread_id,turn_id FROM messages WHERE id=$3`,
+           SELECT $1,owner_id,'assistant',$2,thread_id,turn_id FROM messages WHERE id=$3`,
           [randomUUID(), reply, message.id],
         );
         await channels.drain();

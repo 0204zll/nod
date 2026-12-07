@@ -739,6 +739,7 @@ export function createWhatsAppLinkedTransport(options: {
     async poll(accept, pair, react) {
       await start();
       await received;
+      if (!closed && !halted && !pairing && pending.length) await readPending();
       let attempts = 0;
       while (!closed && !halted && pairing) {
         await pair?.(pairing);
