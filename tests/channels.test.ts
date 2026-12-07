@@ -1620,6 +1620,8 @@ test('Telegram voice, contact and location replies still send when the message t
     for (const [text, file] of [
       ['hello'],
       ['', attachment('reply.ogg', 'audio/ogg', 'OggS synthetic voice')],
+      ['short reply', attachment('reply.mp3', 'Audio/MPEG', 'ID3 synthetic mp3 voice')],
+      ['', attachment('clip.aac', 'audio/aac', 'synthetic aac audio')],
       ['', attachment('mislabelled.ogg', 'audio/ogg', 'RIFF\x24\x00\x00\x00WAVEfmt ')],
       [
         '',
@@ -1647,7 +1649,7 @@ test('Telegram voice, contact and location replies still send when the message t
       ],
     ] as const) {
       const sent = await send(text, ...(file ? [file] : []));
-      assert.equal(sent.id, `123456:${nextId}`);
+      assert.equal(sent.ids?.at(-1) ?? sent.id, `123456:${nextId}`);
     }
   } finally {
     globalThis.fetch = original;
@@ -1655,6 +1657,9 @@ test('Telegram voice, contact and location replies still send when the message t
   assert.deepEqual(delivered, [
     'sendMessage',
     'sendVoice',
+    'sendMessage',
+    'sendVoice',
+    'sendAudio',
     'sendAudio',
     'sendContact',
     'sendLocation',

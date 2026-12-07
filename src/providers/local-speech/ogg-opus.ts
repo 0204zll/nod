@@ -109,7 +109,8 @@ export function encodeOggOpus(samples: Float32Array, sampleRate: number) {
     let pageSegments = 0;
     let sequence = 2;
     let granule = 0n;
-    const totalFrames = Math.max(1, Math.ceil(samples.length / frameSize));
+    const lookaheadSamples = Math.ceil((preSkip * sampleRate) / 48000);
+    const totalFrames = Math.max(1, Math.ceil((samples.length + lookaheadSamples) / frameSize));
     const endGranule = BigInt(preSkip) + BigInt(Math.round((samples.length * 48000) / sampleRate));
     for (let frame = 0; frame < totalFrames; frame++) {
       const start = frame * frameSize;

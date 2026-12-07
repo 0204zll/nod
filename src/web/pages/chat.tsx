@@ -409,18 +409,14 @@ type MessageRowActions = {
   openTask(taskId: string, messageId: string): void;
 };
 
-type MessageRowWork = {
-  title: string;
-  status: MessageWork['status'];
-  done?: boolean;
-  live?: Activity;
-  taskId?: string;
-  taskMessageId?: string;
-};
-
 const MemoizedMessageRow = memo(function MemoizedMessageRow({
   message,
-  work: workMeta,
+  workTitle,
+  workStatus,
+  workDone,
+  workLive,
+  workTaskId,
+  workTaskMessageId,
   startedTask,
   startedTaskRunning,
   startedTaskAnswerId,
@@ -441,7 +437,12 @@ const MemoizedMessageRow = memo(function MemoizedMessageRow({
   actionsRef,
 }: {
   message: Message;
-  work?: MessageRowWork;
+  workTitle?: string;
+  workStatus?: MessageWork['status'];
+  workDone?: boolean;
+  workLive?: Activity;
+  workTaskId?: string;
+  workTaskMessageId?: string;
   startedTask?: NonNullable<AppState['tasks']>[number];
   startedTaskRunning: boolean;
   startedTaskAnswerId?: string;
@@ -461,19 +462,20 @@ const MemoizedMessageRow = memo(function MemoizedMessageRow({
   handoff: boolean;
   actionsRef: { current: MessageRowActions };
 }) {
-  const work: MessageWork | undefined = workMeta
-    ? {
-        title: workMeta.title,
-        status: workMeta.status,
-        ...(workMeta.done ? { done: true } : {}),
-        live: workMeta.live,
-        ...(workMeta.taskId && workMeta.taskMessageId
-          ? {
-              onOpen: () => actionsRef.current.openTask(workMeta.taskId!, workMeta.taskMessageId!),
-            }
-          : {}),
-      }
-    : undefined;
+  const work: MessageWork | undefined =
+    workTitle && workStatus
+      ? {
+          title: workTitle,
+          status: workStatus,
+          ...(workDone ? { done: true } : {}),
+          live: workLive,
+          ...(workTaskId && workTaskMessageId
+            ? {
+                onOpen: () => actionsRef.current.openTask(workTaskId, workTaskMessageId),
+              }
+            : {}),
+        }
+      : undefined;
   return (
     <MessageBubble
       message={message}
@@ -1135,13 +1137,17 @@ export function Chat({
   };
   for (const id of streamTimes.current.keys())
     if (!streamIds.has(id)) streamTimes.current.delete(id);
-  const codeRequests = new Set(
-    (state.verificationRequests ?? []).flatMap((request) => {
-      const target = allMessages.findLast(
-        (message) => message.role === 'assistant' && message.turnId === request.turnId,
-      );
-      return target ? [target.id] : [];
-    }),
+  const codeRequests = useMemo(
+    () =>
+      new Set(
+        (state.verificationRequests ?? []).flatMap((request) => {
+          const target = allMessages.findLast(
+            (message) => message.role === 'assistant' && message.turnId === request.turnId,
+          );
+          return target ? [target.id] : [];
+        }),
+      ),
+    [state.verificationRequests, allMessages],
   );
   const persistedDisplayMessages = useMemo(
     () => allMessages.filter((message) => !message.cardAnswer),
@@ -2616,17 +2622,6 @@ export function Chat({
           : undefined;
         const workTask =
           work?.kind === 'task' ? state.tasks?.find((entry) => entry.id === work.id) : undefined;
-        const workMeta: MessageRowWork | undefined =
-          work && workStatus
-            ? {
-                title: work.title,
-                status: workStatus,
-                ...(workTask?.status === 'done' ? { done: true } : {}),
-                live: workMoved ? undefined : workItem,
-                taskId: workTask?.id,
-                taskMessageId: workTask?.messageId ?? undefined,
-              }
-            : undefined;
         const startedAnswer = started
           ? allMessages.findLast(
               (item) => item.role === 'assistant' && item.replyToMessageId === message.id,
@@ -2693,7 +2688,12 @@ export function Chat({
               <MemoizedMessageRow
                 key={message.streamId ?? message.id}
                 message={message}
-                work={workMeta}
+                workTitle={work?.title}
+                workStatus={workStatus}
+                workDone={workTask?.status === 'done'}
+                workLive={workMoved ? undefined : workItem}
+                workTaskId={workTask?.id}
+                workTaskMessageId={workTask?.messageId ?? undefined}
                 startedTask={started}
                 startedTaskRunning={
                   started ? live.some((item) => item.taskId === started.id) : false

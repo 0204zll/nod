@@ -1165,12 +1165,14 @@ export function createChatSdkTransport(
             file.size > whatsappImageBytes
           : !file.size || file.size > telegramFileBytes,
       );
+      const baseMime = (mimeType: string) => mimeType.split(';')[0]!.trim().toLowerCase();
+      const firstMime = attachments[0] ? baseMime(attachments[0].mimeType) : '';
       const caption =
         input.channelId === 'telegram' &&
         attachments.length === 1 &&
         !unsent.length &&
-        !attachments[0].mimeType.startsWith('audio/') &&
-        !/^(?:text\/(?:x-)?vcard)$/.test(attachments[0].mimeType) &&
+        !firstMime.startsWith('audio/') &&
+        !/^(?:text\/(?:x-)?vcard)$/.test(firstMime) &&
         attachments[0].name !== 'location.json' &&
         input.text.trim() &&
         telegram!.fits(input.text, 1024)
@@ -1211,9 +1213,10 @@ export function createChatSdkTransport(
       };
       for (const file of attachments) {
         if (unsent.includes(file)) continue;
+        const mime = baseMime(file.mimeType);
         if (
           input.channelId === 'telegram' &&
-          /^audio\/(?:ogg|opus|mpeg|mp3|mp4|m4a|x-m4a|aac)(?:\s*;|$)/i.test(file.mimeType)
+          /^audio\/(?:ogg|opus|mpeg|mp3|mp4|m4a|x-m4a|aac)$/.test(mime)
         ) {
           const decoded = telegram!.decodeThreadId(input.threadId);
           const body = new FormData();
@@ -1229,7 +1232,6 @@ export function createChatSdkTransport(
             unsent.push(file);
             continue;
           }
-          const baseMime = file.mimeType.split(';')[0]!.trim().toLowerCase();
           const magic = Buffer.from(bytes.subarray(0, 4)).toString('latin1');
           const opusOffset = 27 + (bytes[26] ?? 0);
           const isOggOpus =
@@ -1237,11 +1239,11 @@ export function createChatSdkTransport(
             bytes.length >= opusOffset + 8 &&
             Buffer.from(bytes.subarray(opusOffset, opusOffset + 8)).toString('latin1') ===
               'OpusHead';
-          const asVoice = isOggOpus || (baseMime === 'audio/ogg' && magic !== 'RIFF');
+          const asVoice = isOggOpus || (/^audio\/(?:ogg|mpeg|mp4)$/.test(mime) && magic !== 'RIFF');
           const endpoint = asVoice ? 'sendVoice' : 'sendAudio';
           body.set(
             asVoice ? 'voice' : 'audio',
-            new Blob([Uint8Array.from(bytes)], { type: baseMime }),
+            new Blob([Uint8Array.from(bytes)], { type: mime }),
             file.name,
           );
           const response = await request(
