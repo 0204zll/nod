@@ -870,7 +870,29 @@ export function presentationPickChoices(value: Presentation) {
         item.route?.from.time && item.route.to.time
           ? `${item.route.from.time} → ${item.route.to.time}`
           : undefined;
-      const description = [times, item.value, item.sub].filter(Boolean).join(' · ');
+      const journeys = item.journeys?.map((journey) => {
+        const first = journey.legs[0]!;
+        const last = journey.legs.at(-1)!;
+        const text = [
+          journey.legs.map((leg) => leg.name).join(', '),
+          [
+            first.from.note,
+            first.from.time && last.to.time && `${first.from.time} → ${last.to.time}`,
+          ]
+            .filter(Boolean)
+            .join(' '),
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        return item.journeys!.length > 1 ? `${journey.label}: ${text}` : text;
+      });
+      const description = [
+        ...(journeys ?? [[item.route?.from.note, times].filter(Boolean).join(' ')]),
+        item.value,
+        item.sub,
+      ]
+        .filter(Boolean)
+        .join(' · ');
       return {
         label: clip(item.title, 120),
         ...(description ? { description: clip(description, 400) } : {}),
