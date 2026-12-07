@@ -3708,6 +3708,11 @@ test('task handoff shows only the start message unless a steered request needs a
                     () => '',
                     (error: Error) => error.message,
                   );
+              if ('works' in scenario)
+                await input.runTool('tool_search', { query: 'memory' }, async () => ({
+                  content: [],
+                  details: undefined,
+                }));
               if (!('steerBefore' in scenario && scenario.steerBefore))
                 incoming.push(...((await input.nextMessages?.()) ?? []).map((item) => item.text));
               input.onEvent({ type: 'message_start' });
