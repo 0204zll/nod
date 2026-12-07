@@ -4709,6 +4709,13 @@ describe('memory evidence resend through the runtime', () => {
     assert.equal(memory(retry)?.alreadyInConversation, 2);
   });
 
+  test('a fresh session starts with an empty record even when its first turn fails', async (t) => {
+    const { turn } = await harness(t);
+    await turn({ ids: ['a'], resumed: false });
+    await assert.rejects(turn({ ids: [], resumed: false, fail: true }));
+    assert.deepEqual(ids(await turn({ ids: ['a'] })), ['a']);
+  });
+
   test('a turn that compacts and then fails forgets earlier evidence too', async (t) => {
     const { turn } = await harness(t);
     await turn({ ids: ['a', 'b'], resumed: false });

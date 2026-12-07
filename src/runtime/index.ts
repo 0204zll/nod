@@ -1762,7 +1762,7 @@ export function createAgentRuntime(dependencies: {
           : resumed
             ? 'reuse'
             : 'record';
-      if (compact) forgetSentMemory(sessionId, sentMemory);
+      if (compact || !resumed) forgetSentMemory(sessionId, sentMemory);
       const preparedMemory =
         !compact && context.memoryBrief
           ? prepareSentMemory(sessionId, context.memoryBrief, memoryMode, sentMemory)
