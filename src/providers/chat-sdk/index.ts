@@ -24,6 +24,7 @@ import {
 } from './telegram.ts';
 import { modelServiceError } from '../model-error.ts';
 import { errorCode } from '../../shared/error-code.ts';
+import { shorten } from '../../shared/text.ts';
 import {
   canDeliverWhatsAppLiteral,
   hasLiteralBlock,
@@ -213,7 +214,7 @@ class Telegram extends TelegramAdapter {
       {
         inline_keyboard: interaction.options.slice(0, 6).map((opt, index) => [
           {
-            text: opt.label.slice(0, 60),
+            text: shorten(`${index + 1}. ${opt.label}`, 60),
             callback_data: `${interactionPrefix}${compactId}:${index}`,
           },
         ]),
