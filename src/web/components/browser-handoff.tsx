@@ -75,6 +75,7 @@ export function BrowserHandoff({
   } | null>(null);
   const pressed = useRef<{ x: number; y: number; button: (typeof buttons)[number] } | null>(null);
   const pasteFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pasteToken = useRef(0);
   const [attempt, setAttempt] = useState(0);
   const [live, setLive] = useState(false);
   const [shown, setShown] = useState(false);
@@ -95,6 +96,7 @@ export function BrowserHandoff({
   const unavailable = failures >= 3;
 
   function clearPasteFallback() {
+    pasteToken.current += 1;
     if (pasteFallback.current === null) return;
     clearTimeout(pasteFallback.current);
     pasteFallback.current = null;
@@ -282,13 +284,15 @@ export function BrowserHandoff({
       if (letter === 'v') {
         if (typeof navigator.clipboard?.readText === 'function') {
           clearPasteFallback();
+          const token = pasteToken.current;
           pasteFallback.current = setTimeout(() => {
             pasteFallback.current = null;
-            if (lifetime.current.signal.aborted) return;
+            if (pasteToken.current !== token || lifetime.current.signal.aborted) return;
             void navigator.clipboard
               .readText()
               .then((text) => {
-                if (text && !lifetime.current.signal.aborted) pasteText(text);
+                if (text && pasteToken.current === token && !lifetime.current.signal.aborted)
+                  pasteText(text);
               })
               .catch(() => {});
           }, 0);

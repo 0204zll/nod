@@ -1251,14 +1251,7 @@ export function createAgentBrowserComputer(options: {
           );
           state.saved.navigationFailed = false;
         } catch (error) {
-          if (mode?.reopen) {
-            state.started = false;
-            state.closed = true;
-            if (state.socket) await shutDown(state).catch(() => {});
-            if (browsers.get(id) === state) browsers.delete(id);
-          }
           if (
-            !mode?.reopen &&
             (error instanceof DaemonCommandError ||
               (error instanceof BrowserActionError &&
                 error.code === 'browser_navigation_failed')) &&
@@ -1277,6 +1270,12 @@ export function createAgentBrowserComputer(options: {
                 }
               }
             } catch {}
+          }
+          if (mode?.reopen) {
+            state.started = false;
+            state.closed = true;
+            await shutDown(state).catch(() => {});
+            if (browsers.get(id) === state) browsers.delete(id);
           }
           if (
             !mode?.reopen &&

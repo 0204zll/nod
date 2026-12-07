@@ -1563,6 +1563,7 @@ test('an aborted or offline reopen during handoff view does not fence or poison 
     await computer.act('fixture', { action: 'open', url: 'https://1.1.1.1/login' });
     await computer.screenshot('fixture');
     await computer.dispose();
+    const reopenedFixture = stagedLoginBrowser();
     const reopened = createBrowserFixture({
       dataRoot: directory,
       onDaemonCommand: (command) => {
@@ -1586,7 +1587,14 @@ test('an aborted or offline reopen during handoff view does not fence or poison 
             });
           });
         }
-        return fixture.run(executable, args, input);
+        if (action === 'get' && url === 'url' && mode === 'offline') {
+          return {
+            stdout: JSON.stringify({ success: true, data: { url: 'about:blank' } }),
+            stderr: '',
+            exitCode: 0,
+          };
+        }
+        return reopenedFixture.run(executable, args, input);
       },
     });
     try {
@@ -1607,6 +1615,23 @@ test('an aborted or offline reopen during handoff view does not fence or poison 
       assert.equal(snapshot.url, 'https://1.1.1.1/login');
     } finally {
       await reopened.dispose();
+    }
+    const slow = createBrowserFixture({
+      dataRoot: directory,
+      onDaemonCommand: (command) => {
+        if (command.action === 'navigate' && command.url === 'https://1.1.1.1/login') {
+          fixture.run('agent-browser', ['--idle-timeout', '0', 'open', command.url]);
+          throw new BrowserActionError('browser_navigation_failed');
+        }
+      },
+      run: async (executable, args, input) =>
+        ownerBrowserCommand(args) ?? fixture.run(executable, args, input),
+    });
+    try {
+      const snapshot = await slow.act('fixture', { action: 'snapshot' });
+      assert.equal(snapshot.url, 'https://1.1.1.1/login');
+    } finally {
+      await slow.dispose();
     }
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -5900,6 +5925,27 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
           assert.equal(nativeAfterKey.defaultPrevented, true);
           assert.equal(readTextCalls, 0);
           assert.deepEqual(received, [{ type: 'text', text: 'FromNativePaste' }]);
+          received.length = 0;
+          readTextCalls = 0;
+          let resolveReadText;
+          navigator.clipboard.readText = () => {
+            readTextCalls += 1;
+            return new Promise((resolve) => {
+              resolveReadText = resolve;
+            });
+          };
+          assert.equal(await key('v', primary), false);
+          await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+          assert.equal(readTextCalls, 1);
+          const lateNativePaste = new Event('paste', { bubbles: true, cancelable: true });
+          Object.defineProperty(lateNativePaste, 'clipboardData', { value: { getData: () => 'FromLateNative\n' } });
+          await act(async () => document.body.dispatchEvent(lateNativePaste));
+          await act(async () => {
+            resolveReadText('FromLateNative\n');
+            await new Promise(resolve => setTimeout(resolve, 10));
+          });
+          assert.equal(lateNativePaste.defaultPrevented, true);
+          assert.deepEqual(received, [{ type: 'text', text: 'FromLateNative' }]);
           delete navigator.clipboard.readText;
           received.length = 0;
           if (platform === 'MacIntel') {
