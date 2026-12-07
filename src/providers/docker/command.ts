@@ -123,7 +123,9 @@ try:
   steps=[([sys.executable,'-I','-c',${JSON.stringify(cliInstallProgram)},prefix,json.dumps(cli)],{**base,'PATH':system},install),([prefix+'/bin/'+cli['command'],*r['args']],{**base,'PATH':prefix+'/bin:'+system,**env},timeout)]
 except Exception as error:
  if home: shutil.rmtree(home,ignore_errors=True)
- print(json.dumps({'type':'error','reason':'invalid_request','detail':type(error).__name__}),flush=True)
+ text=str(error)
+ detail=text if re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,63}',text) else type(error).__name__
+ print(json.dumps({'type':'error','reason':'invalid_request','detail':detail}),flush=True)
  sys.exit(1)
 sel=selectors.DefaultSelector()
 sel.register(sys.stdin.buffer.raw,selectors.EVENT_READ,'control')

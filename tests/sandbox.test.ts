@@ -801,11 +801,68 @@ test('workspace command supervisor handles large requests and early cancellation
     assert.equal(result.stdout.toString().trim(), String(payload.length));
 
     const stop = new AbortController();
-    const cancelled = f.run(['/usr/bin/python3', '-c', 'import time; time.sleep(10)'], {
-      signal: stop.signal,
-    });
-    setTimeout(() => stop.abort(), 50);
+    const marker = join(f.directory, 'started');
+    const cancelled = f.run(
+      [
+        '/usr/bin/python3',
+        '-c',
+        `import pathlib, time; pathlib.Path(${JSON.stringify(marker)}).write_text("1"); time.sleep(10)`,
+      ],
+      {
+        signal: stop.signal,
+      },
+    );
+    stop.abort();
     await assert.rejects(cancelled, { uncertain: false, message: 'Task cancelled.' });
+    assert.equal(await exists(marker), false);
+
+    const oversizedRequest = runWorkspaceCommand({
+      container: 'nod-workspace-fixture',
+      threadId: 'fixture',
+      args: ['/usr/bin/python3', '-c', 'print(1)'],
+      spawn: (_command, args, options) => {
+        const child = spawn('python3', ['-u', '-c', args.at(-1)!], {
+          ...options,
+          cwd: f.directory,
+          stdio: 'pipe',
+        });
+        const write = child.stdin.write.bind(child.stdin);
+        child.stdin.write = (() => {
+          write('x'.repeat(1024 * 1024 + 1024));
+          child.stdin.end();
+          return true;
+        }) as typeof child.stdin.write;
+        return child;
+      },
+    });
+    await assert.rejects(oversizedRequest, {
+      uncertain: true,
+      message:
+        'The workspace command did not stop safely: its supervisor rejected the command request (invalid_request: request_too_large).',
+    });
+
+    const emptyRequest = runWorkspaceCommand({
+      container: 'nod-workspace-fixture',
+      threadId: 'fixture',
+      args: ['/usr/bin/python3', '-c', 'print(1)'],
+      spawn: (_command, args, options) => {
+        const child = spawn('python3', ['-u', '-c', args.at(-1)!], {
+          ...options,
+          cwd: f.directory,
+          stdio: 'pipe',
+        });
+        child.stdin.write = (() => {
+          child.stdin.end();
+          return true;
+        }) as typeof child.stdin.write;
+        return child;
+      },
+    });
+    await assert.rejects(emptyRequest, {
+      uncertain: true,
+      message:
+        'The workspace command did not stop safely: its supervisor rejected the command request (invalid_request: empty_request).',
+    });
   } finally {
     await f.close();
   }
