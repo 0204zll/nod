@@ -15047,3 +15047,45 @@ test('a model stream that stalls after its first event outlasts the first-event 
   assert.equal(reply.stopReason, 'error');
   assert.match(reply.errorMessage!, /stopped responding for 600 seconds, so the request timed out/);
 });
+
+test('a Gemini quota 429 fails the setup check while a busy 429 stays retryable', async (t) => {
+  const { createPiModelBackend } = await import('../src/providers/pi/models.ts');
+  const { createPiMemoryCurator } = await import('../src/providers/pi/memory-curator.ts');
+  const definitions = await createPiModelBackend().catalog('google', 'api_key');
+  const definition = definitions.find(({ choice }) => choice.id === 'gemini-4-argon')!;
+  const original = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = original;
+  });
+  for (const [message, retryable] of [
+    [
+      'You exceeded your current quota, please check your plan and billing details.\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 0, model: gemini-4-argon\nPlease retry in 41.2s.',
+      false,
+    ],
+    ['Resource has been exhausted (e.g. check quota).', true],
+  ] as const) {
+    globalThis.fetch = async () =>
+      Response.json(
+        { error: { code: 429, status: 'RESOURCE_EXHAUSTED', message } },
+        { status: 429 },
+      );
+    const curator = createPiMemoryCurator({
+      provider: 'google',
+      resolve: async () => ({
+        provider: 'google',
+        method: 'api_key',
+        definition,
+        effort: 'medium',
+        read: async () => ({ type: 'api_key', key: 'AIzaFixtureGeminiQuotaKey' }),
+      }),
+    });
+    await assert.rejects(
+      curator.curate({ task: 'check', instructions: 'Return only {"ok":true}.', input: {} }),
+      (error: unknown) => {
+        assert.equal(Object(error).providerStatus, 429);
+        assert.equal(Object(error).providerRetryable, retryable);
+        return true;
+      },
+    );
+  }
+});
