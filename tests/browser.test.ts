@@ -1385,6 +1385,182 @@ test('a browser that will not close is killed with its process groups so the nex
   }
 });
 
+test('a browser that stops answering is restarted once running steps finish, never while a session is held, and not twice in a row', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'nod-browser-restart-'));
+  const fixture = stagedLoginBrowser();
+  const profile = join(directory, 'runtime', 'profiles', 'owner');
+  const pids: number[] = [];
+  const lock = join(profile, 'SingletonLock');
+  const cdpSockets = new Set<Socket>();
+  const cdpServer = createHttpServer();
+  let cdpHung = false;
+  cdpServer.on('upgrade', (request, socket: Socket) => {
+    const accept = createHash('sha1')
+      .update(`${request.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest('base64');
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+    cdpSockets.add(socket);
+    socket.on('close', () => cdpSockets.delete(socket));
+    const send = (message: unknown) => {
+      const data = Buffer.from(JSON.stringify(message));
+      const header =
+        data.length < 126
+          ? Buffer.from([0x81, data.length])
+          : Buffer.from([0x81, 126, (data.length >> 8) & 0xff, data.length & 0xff]);
+      socket.write(Buffer.concat([header, data]));
+    };
+    let buffer = Buffer.alloc(0);
+    socket.on('data', (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      while (buffer.length >= 2) {
+        let length = buffer[1]! & 0x7f;
+        let offset = 2;
+        if (length === 126) {
+          if (buffer.length < 4) return;
+          length = buffer.readUInt16BE(2);
+          offset = 4;
+        }
+        if (buffer.length < offset + 4 + length) return;
+        const mask = buffer.subarray(offset, offset + 4);
+        const payload = Buffer.from(buffer.subarray(offset + 4, offset + 4 + length));
+        for (let index = 0; index < payload.length; index++) payload[index]! ^= mask[index % 4]!;
+        const opcode = buffer[0]! & 0x0f;
+        buffer = buffer.subarray(offset + 4 + length);
+        if (opcode === 8) return void socket.end();
+        if (opcode !== 1) continue;
+        const message = JSON.parse(payload.toString()) as { id: number; method: string };
+        if (message.method === 'Target.getTargets' && cdpHung) {
+          send({ id: message.id, error: { message: 'Target.getTargets failed' } });
+          continue;
+        }
+        if (message.method === 'Target.createTarget') {
+          const targetId = 'fixture-session-root';
+          send({
+            method: 'Target.targetCreated',
+            params: { targetInfo: { targetId, type: 'page' } },
+          });
+          send({ id: message.id, result: { targetId } });
+          continue;
+        }
+        if (message.method === 'Target.getTargets') {
+          send({
+            id: message.id,
+            result: { targetInfos: [{ targetId: 'fixture-session-root', type: 'page' }] },
+          });
+          continue;
+        }
+        send({ id: message.id, result: {} });
+      }
+    });
+  });
+  await new Promise<void>((resolve) => cdpServer.listen(0, '127.0.0.1', resolve));
+  const cdpPort = (cdpServer.address() as { port: number }).port;
+  const cdpUrl = `ws://127.0.0.1:${cdpPort}/devtools/browser/owner`;
+  const browser = async () => {
+    const chrome = spawn(
+      process.execPath,
+      ['-e', 'setInterval(() => {}, 1000)', '--', `--user-data-dir=${profile}`],
+      { detached: true, stdio: 'ignore' },
+    );
+    pids.push(chrome.pid!);
+    await rm(lock, { force: true });
+    await symlink(`${hostname()}-${chrome.pid}`, lock);
+  };
+  const running = () => {
+    try {
+      process.kill(pids.at(-1)!, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const step = deferred();
+  const reached = deferred();
+  let hung = false;
+  let slow = false;
+  const computer = createBrowserFixture({
+    dataRoot: directory,
+    run: async (executable, args, input) => {
+      const owned = ownerBrowserCommand(args);
+      if (owned) {
+        if (args.includes('cdp-url'))
+          return {
+            stdout: JSON.stringify({ success: true, data: { cdpUrl } }),
+            stderr: '',
+            exitCode: 0,
+          };
+        return owned;
+      }
+      if (hung && args[args.indexOf('--idle-timeout') + 2] === 'open')
+        throw new RuntimeTimeLimitError();
+      const result = await fixture.run(executable, args, input);
+      if (args[args.indexOf('--idle-timeout') + 2] === 'open') {
+        const parsed = JSON.parse(result.stdout) as { data?: Record<string, unknown> };
+        return {
+          ...result,
+          stdout: JSON.stringify({
+            ...parsed,
+            data: { ...parsed.data, targetId: 'fixture-session-root' },
+          }),
+        };
+      }
+      return result;
+    },
+    onDaemonCommand: async (command) => {
+      if (!slow || command.action !== 'snapshot') return;
+      reached.resolve();
+      await step.promise;
+    },
+  });
+  const open = (id: string) => computer.act(id, { action: 'open', url: 'https://1.1.1.1/login' });
+  try {
+    await mkdir(profile, { recursive: true });
+    await browser();
+    await open('chat');
+    await computer.hold('chat', true);
+    hung = true;
+    await assert.rejects(open('task'), RuntimeTimeLimitError);
+    assert.equal(running(), true);
+    hung = false;
+    await computer.hold('chat', false);
+    await open('chat');
+    await open('existing');
+    slow = true;
+    const reading = computer.act('chat', { action: 'snapshot' });
+    await reached.promise;
+    hung = true;
+    cdpHung = true;
+    const restarted = assert.rejects(computer.act('existing', { action: 'snapshot' }), {
+      code: 'browser_restarted',
+    });
+    await delay(600);
+    assert.equal(running(), true);
+    step.resolve();
+    await reading;
+    await restarted;
+    assert.equal(running(), false);
+    hung = false;
+    cdpHung = false;
+    slow = false;
+    await browser();
+    assert.equal((await open('chat')).url, 'https://1.1.1.1/login');
+    hung = true;
+    await assert.rejects(open('task'), RuntimeTimeLimitError);
+    assert.equal(running(), true);
+  } finally {
+    for (const pid of pids)
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {}
+    await computer.dispose().catch(() => {});
+    for (const socket of cdpSockets) socket.destroy();
+    await new Promise<void>((resolve) => cdpServer.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 for (const [host, owner] of [
   ['another host', 'replaced-container-56'],
   ['a host named with this host as prefix', `${hostname()}-replaced-56`],
@@ -1474,20 +1650,71 @@ async function runtimeFixture(
   };
 }
 
-test('many task tabs stay open together and each keeps its own page', async () => {
+test('many task tabs stay open together and each keeps its own page, while low-memory containers cap live sessions and keep held ones', async () => {
+  assert.equal(containerBrowserOptions('/data', 'arm64', 1536 * 1024 ** 2).maxLiveSessions, 2);
+  for (const limit of [2 * 1024 ** 3, 0, 2 ** 64])
+    assert.equal(containerBrowserOptions('/data', 'arm64', limit).maxLiveSessions, undefined);
   const directory = await mkdtemp(join(tmpdir(), 'nod-browser-tabs-'));
   const fixture = stagedLoginBrowser();
   const computer = createBrowserFixture({ dataRoot: directory, run: fixture.run });
   const ids = Array.from({ length: 10 }, (_, index) => `task-${index}`);
+  const cappedDirectory = await mkdtemp(join(tmpdir(), 'nod-browser-cap-'));
+  const cappedFixture = stagedLoginBrowser();
+  let down = false;
+  const capped = createBrowserFixture({
+    ...containerBrowserOptions(cappedDirectory, 'arm64', 1024 ** 3),
+    viewport: undefined,
+    run: cappedFixture.run,
+    evictIdleMs: 1000,
+    onDaemonCommand: (command) => {
+      if (command.action === 'navigate' && String(command.url).endsWith('/down')) down = true;
+      else if (command.action === 'url' && down) down = false;
+      else return;
+      throw new BrowserActionError('browser_navigation_failed');
+    },
+  });
+  const open = (id: string, signal?: AbortSignal) =>
+    capped.act(id, { action: 'open', url: 'https://1.1.1.1/login' }, signal);
+  const pages = () =>
+    ['chat', 'subagent', 'event', 'scheduled', 'later'].filter((id) => cappedFixture.pages.get(id));
   try {
     for (const id of ids) await computer.act(id, { action: 'open', url: 'https://1.1.1.1/login' });
     for (const id of ids) {
       fixture.pages.get(id)!.location = new URL(`https://1.1.1.1/${id}`);
       assert.equal((await computer.act(id, { action: 'snapshot' })).url, `https://1.1.1.1/${id}`);
     }
+    const failed = capped.act('chat', { action: 'open', url: 'https://1.1.1.1/down' });
+    const retried = open('chat');
+    await assert.rejects(failed, { code: 'browser_navigation_failed' });
+    await retried;
+    assert.equal((await capped.act('chat', { action: 'snapshot' })).url, 'https://1.1.1.1/login');
+    await capped.hold('chat', true);
+    await open('subagent');
+    const stop = new AbortController();
+    const stopped = open('event', stop.signal);
+    await delay(200);
+    stop.abort();
+    await assert.rejects(stopped, { name: 'AbortError' });
+    assert.deepEqual(pages(), ['chat', 'subagent']);
+    await open('scheduled');
+    assert.deepEqual(pages(), ['chat', 'scheduled']);
+    await capped.hold('scheduled', true);
+    await delay(1100);
+    const waiting = new AbortController();
+    const blocked = open('later', waiting.signal);
+    const watchdog = setTimeout(() => waiting.abort(), 3000);
+    try {
+      await assert.rejects(blocked, { code: 'browser_sessions_busy' });
+    } finally {
+      clearTimeout(watchdog);
+    }
+    assert.deepEqual(pages(), ['chat', 'scheduled']);
   } finally {
-    await computer.dispose();
-    await rm(directory, { recursive: true, force: true });
+    await Promise.all([computer.dispose(), capped.dispose()]);
+    await Promise.all([
+      rm(directory, { recursive: true, force: true }),
+      rm(cappedDirectory, { recursive: true, force: true }),
+    ]);
   }
 });
 
