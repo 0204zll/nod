@@ -23,6 +23,7 @@ import type {
   ModelRoute,
   ModelSelection,
   ModelWorkspace,
+  SignInModelProvider,
   WorkKind,
   WorkUsage,
   WorkUsageResponse,
@@ -72,6 +73,7 @@ import { usePageData } from '../hooks/use-page-data';
 import { SearchPicker } from './search-picker';
 import { Tooltip } from './tooltip';
 import { useSettingsDraft } from './settings-drafts';
+import { desktopLinksAvailable } from '../lib/desktop';
 import {
   AlertDialog,
   Button,
@@ -220,7 +222,7 @@ function providerDescription(provider: ModelProvider) {
     case 'openai':
       return 'ChatGPT Plus or Pro plan, or an API key';
     case 'anthropic':
-      return 'API key only. Claude plans can’t be used here.';
+      return 'Claude Pro or Max plan through Claude Code, or an API key';
     case 'google':
       return 'Gemini with an AI Studio key · Argon requires paid access';
     case 'openrouter':
@@ -1005,24 +1007,26 @@ export function ModelSettings({ onDirtyChange }: { onDirtyChange?(dirty: boolean
           )}
           {panel?.type === 'connect' && !flow.signIn && (
             <>
-              {!keyForm && (panel.provider === 'openai' || panel.provider === 'openrouter') ? (
+              {!keyForm &&
+              (panel.provider === 'openai' ||
+                (panel.provider === 'anthropic' && desktopLinksAvailable()) ||
+                panel.provider === 'openrouter') ? (
                 <div className="model-connect-methods">
                   <p>{providerDescription(panel.provider)}</p>
                   <Button
                     type="button"
                     disabled={busy}
                     onClick={() =>
-                      void flow.connect(
-                        panel.provider as 'openai' | 'openrouter',
-                        panel.connectionId,
-                      )
+                      void flow.connect(panel.provider as SignInModelProvider, panel.connectionId)
                     }
                   >
                     {panel.connectionId
                       ? 'Reconnect'
                       : panel.provider === 'openai'
                         ? 'Sign in with ChatGPT'
-                        : 'Sign in with OpenRouter'}
+                        : panel.provider === 'anthropic'
+                          ? 'Sign in with Claude'
+                          : 'Sign in with OpenRouter'}
                   </Button>
                   <Button
                     type="button"
@@ -1125,12 +1129,18 @@ export function ModelSettings({ onDirtyChange }: { onDirtyChange?(dirty: boolean
           )}
           {flow.signIn && (
             <div className="model-sign-in">
-              <p>Finish sign-in in your browser.</p>
+              <p>
+                {flow.signIn.url
+                  ? 'Finish sign-in in your browser.'
+                  : 'Connecting through Claude Code. If it opens a sign-in page in your browser, finish there, then return here.'}
+              </p>
               <div className="model-service-actions">
-                <Button type="button" variant="secondary" size="sm" onClick={flow.reopen}>
-                  Open sign-in
-                  <ExternalLink size={16} />
-                </Button>
+                {flow.signIn.url && (
+                  <Button type="button" variant="secondary" size="sm" onClick={flow.reopen}>
+                    Open sign-in
+                    <ExternalLink size={16} />
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="ghost"
@@ -1145,29 +1155,31 @@ export function ModelSettings({ onDirtyChange }: { onDirtyChange?(dirty: boolean
                   Cancel sign-in
                 </Button>
               </div>
-              <details className="model-details">
-                <summary>Browser didn’t return to Nod?</summary>
-                <form
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    void flow.complete(callback);
-                  }}
-                >
-                  <Field label="Callback URL">
-                    <Input
-                      value={callback}
-                      autoComplete="off"
-                      disabled={models.busy}
-                      onChange={(event) => setCallback(event.target.value)}
-                      required
-                      type="url"
-                    />
-                  </Field>
-                  <Button type="submit" size="sm" disabled={models.busy || !callback.trim()}>
-                    Complete sign-in
-                  </Button>
-                </form>
-              </details>
+              {flow.signIn.url && flow.signIn.provider !== 'anthropic' && (
+                <details className="model-details">
+                  <summary>Browser didn’t return to Nod?</summary>
+                  <form
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void flow.complete(callback);
+                    }}
+                  >
+                    <Field label="Callback URL">
+                      <Input
+                        value={callback}
+                        autoComplete="off"
+                        disabled={models.busy}
+                        onChange={(event) => setCallback(event.target.value)}
+                        required
+                        type="url"
+                      />
+                    </Field>
+                    <Button type="submit" size="sm" disabled={models.busy || !callback.trim()}>
+                      Complete sign-in
+                    </Button>
+                  </form>
+                </details>
+              )}
             </div>
           )}
           {models.error && !(panel?.type === 'connect' && keyForm && !flow.signIn && keyError) && (
