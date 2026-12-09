@@ -3553,7 +3553,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       const retryableReadOnly =
         (failure === 'offline' ||
           (failure === 'model' &&
-            ['rate_limited', 'timeout', 'unavailable', 'unknown'].includes(modelFailure.kind))) &&
+            ['rate_limited', 'timeout', 'unavailable'].includes(modelFailure.kind))) &&
         !replyCommitted &&
         !taskStarted &&
         ownerMessageIds.length <= 1 &&
@@ -3561,7 +3561,15 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         !(error instanceof OutputLimitError) &&
         !modelOutput &&
         Number(turn.retry_count ?? 0) < maxReadOnlyRetries;
-      if (retryableReadOnly) {
+      if (
+        retryableReadOnly &&
+        !(
+          turn.source_id &&
+          (await Promise.resolve()
+            .then(() => dependencies.skipTurn?.(turn.source_id!))
+            .catch(() => true))
+        )
+      ) {
         const requeued = await transaction(async (client) => {
           if ((await lockThread(client)).id !== threadId) return false;
           const safe = await client.query<{ id: string }>(
