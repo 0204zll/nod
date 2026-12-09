@@ -26,13 +26,15 @@ import {
 } from '../components/icons';
 import { PageTitle } from '../components/page-title';
 import {
+  AlertDialog,
   Button,
-  Dialog,
   DialogContent,
   DialogTitle,
   Loading,
   Notice,
   SearchField,
+  Toggle,
+  ToggleGroup,
 } from '../components/ui';
 import { usePageData } from '../hooks/use-page-data';
 import { api, errorMessage } from '../lib/api';
@@ -321,26 +323,24 @@ export function Artifacts() {
               {list ? <LayoutGrid size={16} /> : <List size={16} />}
             </Button>
           </div>
-          <div className="artifacts-types" role="group" aria-label="Show one type">
+          <ToggleGroup
+            className="artifacts-types"
+            aria-label="Show one type"
+            value={type ? [type] : []}
+            onValueChange={([value]) => setType(value ?? null)}
+          >
             {artifactTypes.map((item) => {
               const Icon = typeIcons[item];
               return (
-                <button
-                  type="button"
-                  key={item}
-                  className="artifacts-type"
-                  data-type={item}
-                  aria-pressed={type === item}
-                  onClick={() => setType(type === item ? null : item)}
-                >
+                <Toggle key={item} value={item} className="artifacts-type" data-type={item}>
                   <span className="artifacts-type-tile" aria-hidden="true">
                     <Icon size={20} strokeWidth={1.75} />
                   </span>
                   {typeLabels[item]}
-                </button>
+                </Toggle>
               );
             })}
-          </div>
+          </ToggleGroup>
           <div data-analytics-private>
             {error ? (
               <>
@@ -394,7 +394,7 @@ export function Artifacts() {
           </div>
         </div>
       </div>
-      <Dialog
+      <AlertDialog
         open={deleting !== null}
         onOpenChange={(open) => {
           if (!open && !busy) setDeleting(null);
@@ -416,7 +416,7 @@ export function Artifacts() {
             </Button>
           </div>
         </DialogContent>
-      </Dialog>
+      </AlertDialog>
     </ArtifactWorkspace>
   );
 }
