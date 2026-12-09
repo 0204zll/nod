@@ -1,6 +1,7 @@
 import * as React from 'react';
-import { Slot } from '@radix-ui/react-slot';
-import * as DialogPrimitive from '@radix-ui/react-dialog';
+import { Dialog as DialogPrimitive } from '@base-ui/react/dialog';
+import { Popover } from '@base-ui/react/popover';
+import { useRender } from '@base-ui/react/use-render';
 import { cva, type VariantProps } from 'class-variance-authority';
 import { LoaderCircle, Search, X } from './icons';
 import { cn } from '../lib/utils';
@@ -25,26 +26,25 @@ export function Button({
   className,
   variant,
   size,
-  asChild = false,
+  render,
   title,
   shortcut,
   tooltipSide,
   tooltipDelay,
   ...props
-}: React.ComponentProps<'button'> &
+}: useRender.ComponentProps<'button'> &
   VariantProps<typeof buttonVariants> & {
-    asChild?: boolean;
     shortcut?: string;
     tooltipSide?: TooltipProps['side'];
     tooltipDelay?: number;
   }) {
-  const Component = asChild ? Slot : 'button';
-  const control = (
-    <Component className={cn(buttonVariants({ variant, size }), className)} {...props} />
-  );
+  const control = useRender({
+    render: render ?? <button />,
+    props: { ...props, className: cn(buttonVariants({ variant, size }), className) },
+  });
   return (
     <Tooltip content={title} shortcut={shortcut} side={tooltipSide} delay={tooltipDelay}>
-      {props.disabled && title && !asChild ? (
+      {props.disabled && title && !render ? (
         <span className="tooltip-disabled-trigger" tabIndex={0}>
           {control}
         </span>
@@ -98,21 +98,121 @@ export const Input = React.forwardRef<
   );
 });
 Input.displayName = 'Input';
-export const Dialog = DialogPrimitive.Root;
+function useUnmountOnClose(open: boolean | undefined) {
+  const actions = React.useRef<DialogPrimitive.Root.Actions & Popover.Root.Actions>(null);
+  React.useLayoutEffect(() => {
+    if (open === false) actions.current?.unmount();
+  }, [open]);
+  return actions;
+}
+
+export function Dialog({ onOpenChange, ...props }: DialogPrimitive.Root.Props) {
+  const actions = useUnmountOnClose(props.open);
+  return (
+    <DialogPrimitive.Root
+      {...props}
+      actionsRef={actions}
+      onOpenChange={(open, details) => {
+        onOpenChange?.(open, details);
+        if (!open) actions.current?.unmount();
+      }}
+    />
+  );
+}
+
+export function PopoverRoot({ onOpenChange, ...props }: Popover.Root.Props) {
+  const actions = useUnmountOnClose(props.open);
+  return (
+    <Popover.Root
+      {...props}
+      actionsRef={actions}
+      onOpenChange={(open, details) => {
+        onOpenChange?.(open, details);
+        if (!open) actions.current?.unmount();
+      }}
+    />
+  );
+}
+
 export const DialogTrigger = DialogPrimitive.Trigger;
 export const DialogTitle = DialogPrimitive.Title;
 export const DialogDescription = DialogPrimitive.Description;
 export const DialogClose = DialogPrimitive.Close;
 
+function focusableFields(container: HTMLElement) {
+  return [...container.querySelectorAll<HTMLElement>('*')].filter(
+    (element) =>
+      element.tabIndex >= 0 &&
+      !element.matches(':disabled, input[type="hidden"]') &&
+      element.getClientRects().length > 0 &&
+      getComputedStyle(element).visibility !== 'hidden',
+  );
+}
+
+function focusField(element: HTMLElement | undefined) {
+  element?.focus({ preventScroll: true });
+  if (element instanceof HTMLInputElement) element.select();
+}
+
+export function focusFirstField(container: HTMLElement | null) {
+  if (!container) return true;
+  if (container.contains(document.activeElement)) return false;
+  const field = focusableFields(container).find((element) => element.tagName !== 'A');
+  if (!field) return container;
+  focusField(field);
+  return false;
+}
+
+export function keepFocusInside(event: React.KeyboardEvent<HTMLElement>) {
+  if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return;
+  const fields = focusableFields(event.currentTarget);
+  const edge = (event.shiftKey ? fields[0] : fields.at(-1)) ?? event.currentTarget;
+  if (document.activeElement !== edge) return;
+  event.preventDefault();
+  focusField(event.shiftKey ? fields.at(-1) : fields[0]);
+}
+
 export function DialogContent({
   className,
   children,
+  initialFocus,
   ...props
-}: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>) {
+}: Omit<DialogPrimitive.Popup.Props, 'className' | 'ref'> & { className?: string }) {
+  const popup = React.useRef<HTMLDivElement>(null);
+  const keepFocus = React.useCallback((element: HTMLDivElement | null) => {
+    popup.current = element;
+    if (!element) return;
+    const lost = (event: FocusEvent) => {
+      const target = event.target as Element;
+      queueMicrotask(() => {
+        if (
+          document.activeElement === document.body &&
+          element.isConnected &&
+          (!target.isConnected || !target.getClientRects().length)
+        )
+          element.focus({ preventScroll: true });
+      });
+    };
+    element.addEventListener('focusout', lost, true);
+    return () => element.removeEventListener('focusout', lost, true);
+  }, []);
   return (
-    <DialogPrimitive.Portal>
-      <DialogPrimitive.Overlay className="dialog-overlay" />
-      <DialogPrimitive.Content className={cn('dialog-content', className)} {...props}>
+    <DialogPrimitive.Portal className="dialog-portal">
+      <DialogPrimitive.Backdrop className="dialog-overlay" forceRender />
+      <DialogPrimitive.Popup
+        ref={keepFocus}
+        className={cn('dialog-content', className)}
+        initialFocus={(type) => {
+          const target =
+            typeof initialFocus === 'function'
+              ? initialFocus(type)
+              : typeof initialFocus === 'object'
+                ? initialFocus.current
+                : (initialFocus ?? true);
+          return target === true || target === null ? focusFirstField(popup.current) : target;
+        }}
+        {...props}
+      >
         {children}
         <DialogPrimitive.Close
           className="button button-ghost button-icon dialog-close"
@@ -120,8 +220,20 @@ export function DialogContent({
         >
           <X size={16} />
         </DialogPrimitive.Close>
-      </DialogPrimitive.Content>
+      </DialogPrimitive.Popup>
     </DialogPrimitive.Portal>
+  );
+}
+
+const popoverCollisionAvoidance = { fallbackAxisSide: 'none' } as const;
+
+export function PopoverPositioner(props: Popover.Positioner.Props) {
+  return (
+    <Popover.Positioner
+      collisionPadding={0}
+      collisionAvoidance={popoverCollisionAvoidance}
+      {...props}
+    />
   );
 }
 

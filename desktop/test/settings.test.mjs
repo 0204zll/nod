@@ -2517,6 +2517,7 @@ test('local selection shows startup progress and hands off to app onboarding bef
       const page = new JSDOM(html, {
         url: 'file:///synthetic/setup.html?firstSetup=true',
         runScripts: 'outside-only',
+        pretendToBeVisual: true,
       });
       t.after(() => page.window.close());
       page.window.matchMedia = () => ({ matches: true });
@@ -2669,6 +2670,7 @@ test('native startup recovery keeps current status and serializes retry, prerequ
       const page = new JSDOM(await readFile(join(output, 'index.html'), 'utf8'), {
         url: 'file:///synthetic/setup.html?firstSetup=false',
         runScripts: 'outside-only',
+        pretendToBeVisual: true,
       });
       t.after(() => page.window.close());
       const initial = deferred();
@@ -2784,6 +2786,7 @@ test('native startup preserves saved metadata failures until retry without repla
       const page = new JSDOM(await readFile(join(output, 'index.html'), 'utf8'), {
         url: 'file:///synthetic/setup.html?firstSetup=true',
         runScripts: 'outside-only',
+        pretendToBeVisual: true,
       });
       t.after(() => page.window.close());
       const metadata = deferred();
@@ -6584,6 +6587,7 @@ test('remote setup remains visible and navigable while the encrypted server toke
     const page = new JSDOM(html, {
       url: `file:///synthetic/setup.html?${new URLSearchParams(window.query)}`,
       runScripts: 'outside-only',
+      pretendToBeVisual: true,
     });
     t.after(() => page.window.close());
     page.window.matchMedia = () => ({ matches: false });
@@ -7223,6 +7227,7 @@ test('native onboarding replay keeps server recovery reachable without restartin
         const page = new JSDOM(html, {
           url: `file:///synthetic/setup.html?${new URLSearchParams(window.query)}`,
           runScripts: 'outside-only',
+          pretendToBeVisual: true,
         });
         t.after(() => page.window.close());
         page.window.matchMedia = () => ({ matches: false });
@@ -12829,6 +12834,7 @@ test('the built startup report form requires exact review and keeps uncertain se
   const page = new JSDOM(await readFile(join(output, 'index.html'), 'utf8'), {
     url: 'file:///synthetic/setup.html?firstSetup=false',
     runScripts: 'outside-only',
+    pretendToBeVisual: true,
   });
   t.after(() => page.window.close());
   const requests = [];

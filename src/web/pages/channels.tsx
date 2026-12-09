@@ -77,11 +77,9 @@ function TelegramChat({ url }: { url: string }) {
     <section className="channel-chat" aria-labelledby={`${id}-title`}>
       <h3 id={`${id}-title`}>Chat from Telegram</h3>
       <div className="channel-chat-actions">
-        <Button asChild>
-          <a href={url} target="_blank" rel="noopener noreferrer">
-            Open on this computer
-            <ExternalLink size={16} aria-hidden="true" />
-          </a>
+        <Button render={<a href={url} target="_blank" rel="noopener noreferrer" />}>
+          Open on this computer
+          <ExternalLink size={16} aria-hidden="true" />
         </Button>
         <Button
           variant="outline"
@@ -338,11 +336,9 @@ function ChannelCard({
               </Button>
             ) : needsDelivery ? (
               <Dialog>
-                <DialogTrigger asChild>
-                  <Button variant="outline" size="sm" disabled={busy}>
-                    Finish setup
-                    <ArrowRight size={16} />
-                  </Button>
+                <DialogTrigger render={<Button variant="outline" size="sm" disabled={busy} />}>
+                  Finish setup
+                  <ArrowRight size={16} />
                 </DialogTrigger>
                 <DialogContent>
                   <DialogTitle>Finish {provider.name} setup</DialogTitle>
@@ -428,6 +424,7 @@ export function Channels() {
   const removeTrigger = useRef<HTMLButtonElement | null>(null);
   const setupTrigger = useRef<HTMLButtonElement | null>(null);
   const manageTitle = useRef<HTMLHeadingElement>(null);
+  const returnToDisconnect = useRef(false);
   const removeProvider = useRef<ChannelProvider | null>(null);
   const channels = providers.map((provider) => {
     const setup = settings?.channels.find((item) => item.provider === provider.id);
@@ -468,6 +465,7 @@ export function Channels() {
         ?.focus({ preventScroll: true });
   }, [telegramStage]);
   function close() {
+    returnToDisconnect.current = false;
     setEditing(null);
     setFields({});
     setPolicy(false);
@@ -554,6 +552,7 @@ export function Channels() {
     removeTrigger.current =
       document.activeElement instanceof HTMLButtonElement ? document.activeElement : null;
     removeProvider.current = provider;
+    returnToDisconnect.current = true;
     setRemoveError('');
     setRemoving(provider);
   }
@@ -630,29 +629,25 @@ export function Channels() {
         onOpenChange={(value) => {
           if (!value && !busy) setRemoving(null);
         }}
+        onOpenChangeComplete={(open) => {
+          if (open || editing) return;
+          const trigger = removeTrigger.current;
+          if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+          else
+            (
+              document.querySelector<HTMLButtonElement>('[data-channel-disconnect]') ??
+              page.current?.querySelector<HTMLButtonElement>(
+                `[data-connect-channel="${removeProvider.current}"]`,
+              ) ??
+              document.querySelector<HTMLElement>('#workspace')
+            )?.focus({ preventScroll: true });
+        }}
       >
         <DialogContent
           className="channel-remove-dialog"
           aria-busy={busy}
-          onOpenAutoFocus={(event) => {
-            event.preventDefault();
-            document
-              .querySelector<HTMLButtonElement>('[data-keep-channel]')
-              ?.focus({ preventScroll: true });
-          }}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            const trigger = removeTrigger.current;
-            if (trigger?.isConnected) trigger.focus({ preventScroll: true });
-            else
-              (
-                document.querySelector<HTMLButtonElement>('[data-channel-disconnect]') ??
-                page.current?.querySelector<HTMLButtonElement>(
-                  `[data-connect-channel="${removeProvider.current}"]`,
-                ) ??
-                document.querySelector<HTMLElement>('#workspace')
-              )?.focus({ preventScroll: true });
-          }}
+          initialFocus={() => document.querySelector<HTMLButtonElement>('[data-keep-channel]')}
+          finalFocus={false}
         >
           <DialogTitle>Disconnect {removing === 'whatsapp' ? 'WhatsApp' : 'Telegram'}?</DialogTitle>
           <DialogDescription>
@@ -679,29 +674,31 @@ export function Channels() {
         onOpenChange={(value) => {
           if (!value && !busy && !resuming) close();
         }}
+        onOpenChangeComplete={(open) => {
+          if (open || removing) return;
+          const trigger = setupTrigger.current;
+          if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+          else
+            (
+              page.current?.querySelector<HTMLElement>(
+                '[data-manage-channel], [data-connect-channel]',
+              ) ?? document.querySelector<HTMLElement>('#workspace')
+            )?.focus({ preventScroll: true });
+        }}
       >
         <DialogContent
           className={
             managing ? 'channel-wizard app-manage-dialog channel-manage-dialog' : 'channel-wizard'
           }
-          {...(managing ? { 'aria-describedby': undefined } : {})}
-          onOpenAutoFocus={(event) => {
-            if (!managing) return;
-            event.preventDefault();
-            manageTitle.current?.focus({ preventScroll: true });
+          initialFocus={() => {
+            const back = returnToDisconnect.current;
+            returnToDisconnect.current = false;
+            const disconnect = back
+              ? document.querySelector<HTMLButtonElement>('[data-channel-disconnect]')
+              : null;
+            return disconnect ?? (managing ? manageTitle.current : true);
           }}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            if (removing) return;
-            const trigger = setupTrigger.current;
-            if (trigger?.isConnected) trigger.focus({ preventScroll: true });
-            else
-              (
-                page.current?.querySelector<HTMLElement>(
-                  '[data-manage-channel], [data-connect-channel]',
-                ) ?? document.querySelector<HTMLElement>('#workspace')
-              )?.focus({ preventScroll: true });
-          }}
+          finalFocus={false}
         >
           {managing ? (
             <>
