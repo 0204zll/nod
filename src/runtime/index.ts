@@ -1106,8 +1106,11 @@ export function createAgentRuntime(dependencies: {
         ]
           .filter(
             (tool) =>
-              !context.proactivity ||
-              ['read_source', 'proactive_issue', 'memory', 'task', 'ask_user'].includes(tool.name),
+              (tool.name !== 'bot' || !context.background || Boolean(context.taskContext)) &&
+              (!context.proactivity ||
+                ['read_source', 'proactive_issue', 'memory', 'task', 'ask_user'].includes(
+                  tool.name,
+                )),
           )
           .map((tool): AgentTool => {
             const { name, execute } = tool;
@@ -2012,6 +2015,7 @@ export function createAgentRuntime(dependencies: {
             .catch(() => {});
         if (
           sessionId !== threadId &&
+          sessionId !== context.bot?.id &&
           !context.taskContext &&
           !waitingForUser &&
           (browsed || context.resumed)

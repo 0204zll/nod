@@ -164,6 +164,7 @@ export function createTurnManage(options: {
         `NOD_${action}`,
         {
           ...input,
+          ...(prepared?.botName ? { botName: prepared.botName } : {}),
           ...(targetModel ? { targetModel } : {}),
           ...(current ? { currentSchedule: current } : {}),
           ...(rule === undefined ? {} : { currentNotificationRule: rule }),
@@ -196,6 +197,7 @@ export function createTurnManage(options: {
             }
           : undefined,
         details: {
+          ...(prepared?.botName ? { botName: prepared.botName } : {}),
           ...(targetModel ? { targetModel } : {}),
           ...(verdict.confirm ? { reason: verdict.reason } : {}),
           ...(current ? { schedule: current } : {}),
