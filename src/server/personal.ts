@@ -6,6 +6,7 @@ import { afterCommit, savepoint } from './transaction.ts';
 import { createPreferencesStore } from './preferences.ts';
 import { controlInput, forgetInput, forgetReview, type MemoryService } from './memory.ts';
 import type { LearnedSkills } from './learned-skills.ts';
+import type { AddedSkills } from './added-skills.ts';
 import type { MemoryUpdate, MemoryView } from '../shared/memory.ts';
 import { memoryFileName, memoryMarkdown } from '../shared/memory-export.ts';
 import { activeThreadSql, createHistorySearch } from './history.ts';
@@ -21,6 +22,7 @@ type ModelScope = 'chat' | 'schedules' | 'schedule' | 'task';
 type PersonalDependencies = ScheduleDependencies & {
   memory?: MemoryService;
   learnedSkills?: LearnedSkills;
+  addedSkills?: AddedSkills;
   models?: ReturnType<typeof createModelService>;
   localFilesAvailable?: boolean;
   taskModels?: {
@@ -54,6 +56,7 @@ export function createPersonalService(dependencies: PersonalDependencies) {
   const memory = dependencies.memory;
   const searchHistory = createHistorySearch({ pool, ownerId });
   const learnedSkills = dependencies.learnedSkills;
+  const addedSkills = dependencies.addedSkills;
   const remembered = (
     operation: MemoryChange['operation'],
     actor: MemoryChange['actor'],
@@ -275,7 +278,10 @@ export function createPersonalService(dependencies: PersonalDependencies) {
     if (action === 'memory_control') {
       if (!memory) throw new Error('Memory is unavailable.');
       const result = await memory.control(args, options?.client);
-      if (result.cleared) remembered('clear', 'agent');
+      if (result.cleared) {
+        await addedSkills?.clear(options?.client);
+        remembered('clear', 'agent');
+      }
       afterCommit(options?.client ?? pool, refresh);
       return result;
     }
@@ -323,7 +329,7 @@ export function createPersonalService(dependencies: PersonalDependencies) {
 
   async function memoryView(): Promise<MemoryView> {
     if (!memory) throw Object.assign(new Error('Memory is unavailable.'), { statusCode: 404 });
-    return memory.view();
+    return { ...(await memory.view()), addedSkills: (await addedSkills?.list()) ?? [] };
   }
 
   function registerRoutes(app: FastifyInstance) {
@@ -397,6 +403,30 @@ export function createPersonalService(dependencies: PersonalDependencies) {
         .parse(request.body);
       return changed(learnedSkills?.restore(skillName(request.params), version));
     });
+    app.post('/api/memory/skills', (request) => changed(learnedSkills?.create(request.body)));
+    app.post('/api/memory/added-skills/preview', (request) => {
+      if (!addedSkills)
+        throw Object.assign(new Error('Memory is unavailable.'), { statusCode: 404 });
+      return addedSkills.preview(request.body);
+    });
+    app.get('/api/memory/added-skills/local', () => {
+      if (!addedSkills)
+        throw Object.assign(new Error('Memory is unavailable.'), { statusCode: 404 });
+      return addedSkills.local();
+    });
+    app.post('/api/memory/added-skills', (request) => changed(addedSkills?.add(request.body)));
+    app.post('/api/memory/added-skills/:name/confirm', (request) =>
+      changed(addedSkills?.confirm(skillName(request.params), request.body)),
+    );
+    app.delete('/api/memory/added-skills/:name', (request) =>
+      changed(addedSkills?.forget(skillName(request.params))),
+    );
+    app.post('/api/memory/skill-archive/restore', (request) =>
+      changed(learnedSkills?.bringBack(request.body)),
+    );
+    app.post('/api/memory/skill-archive/forget', (request) =>
+      changed(learnedSkills?.forgetArchived(request.body)),
+    );
     app.patch('/api/memory/skills/:name', (request) =>
       changed(learnedSkills?.change(skillName(request.params), request.body)),
     );
