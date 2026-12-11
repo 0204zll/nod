@@ -6,6 +6,7 @@ import {
   mapTileSize,
   presentationImages,
   presentationInputSchema,
+  presentationPickChoices,
   presentationSchema,
   presentationText,
   type Presentation,
@@ -280,6 +281,29 @@ test('every redirect checks DNS again and requests use the verified address', as
     assert.equal(await redirected.icon('https://example.com'), null);
     assert.equal(requests, 2);
   }
+  const text = (status: number, type: string, body: string) =>
+    createPublicLinkPreviewProvider({
+      resolver: addresses,
+      request: async () => ({
+        status,
+        headers: { 'content-type': type },
+        body: new TextEncoder().encode(body),
+      }),
+    }).text!('https://example.com/SKILL.md');
+  assert.equal(await text(200, 'text/plain', 'Steps.'), 'Steps.');
+  await assert.rejects(text(404, 'text/plain', ''), /status 404/);
+  await assert.rejects(text(200, 'text/html; charset=utf-8', '<p>Hi</p>'), /web page/);
+  let privateRequests = 0;
+  await assert.rejects(
+    createPublicLinkPreviewProvider({
+      resolver: async () => [{ address: '10.0.0.2', family: 4 }],
+      request: async () => {
+        privateRequests++;
+        return { status: 200, headers: {}, body: new Uint8Array() };
+      },
+    }).text!('https://example.com/SKILL.md'),
+  );
+  assert.equal(privateRequests, 0);
 });
 
 test('card pictures read only the page head, recheck the picture address and map tiles are cached', async () => {
@@ -1237,6 +1261,10 @@ test('flight journeys preserve every leg and distinguish connections from techni
   );
   if (items.type !== 'items') throw new Error('Expected an items presentation.');
   const row = items.items[0]!;
+  assert.match(
+    presentationPickChoices(items)[0]!.description ?? '',
+    /Outbound: ND123, SA12, .* · 2026-12-01 20:15 → 08:00 · Return: .* → 20:00/,
+  );
   assert.equal(row.status?.label, 'Booked');
   assert.equal(row.route?.from.place, 'LIS');
   assert.equal(row.route?.to.place, 'BKK');
@@ -1288,7 +1316,10 @@ test('flight journeys preserve every leg and distinguish connections from techni
     ],
   }).items[0]!;
   assert.match(returnLeg.warning ?? '', /Return: Self-transfer at IST/);
-  assert.match(presentationText(items), /LIS → 08:00 BKK .*via LHR, DXB/);
+  assert.match(
+    presentationText(items),
+    /LIS 2026-12-01 → 08:00 BKK 2026-12-03 via LHR, DXB · 34h 45m/,
+  );
   const booked = presentationSchema.parse({
     ...parsed,
     options: [{ ...option, status: 'booked', bookingReference: 'SYNTH42', price: undefined }],

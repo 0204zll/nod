@@ -27,12 +27,12 @@ import { InlineName } from '../components/inline-name';
 import { WorkspaceCommandDialog, WorkspaceCommandLine } from '../components/workspace-command';
 import { pageDataCache } from '../lib/page-data-cache';
 import { api } from '../lib/api';
-import { PageTitle } from '../components/page-title';
 import { NewPlan, PlanToast, ScheduleTask } from '../components/plan-controls';
 import { Button, Loading, Notice } from '../components/ui';
 import { MessageText } from '../components/message';
 import { usePageData } from '../hooks/use-page-data';
 import { captureAnalytics } from '../lib/analytics';
+import { desktopRuntimeAvailable } from '../lib/desktop';
 import { formatDateTime, useDateFormat } from '../lib/date-format';
 import { post, errorMessage } from '../lib/api';
 import { ScheduleRow } from './schedule';
@@ -138,9 +138,10 @@ function TaskCommands({ id }: { id: string }) {
   );
 }
 
-export function TaskCard({ task }: { task: Task }) {
+export function TaskCard({ task, open }: { task: Task; open?: boolean }) {
   const headingId = useId();
-  const [expanded, setExpanded] = useState(false);
+  const [toggled, setExpanded] = useState(false);
+  const expanded = open || toggled;
   const [showActivity, setShowActivity] = useState(false);
   const [showCommands, setShowCommands] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -173,9 +174,10 @@ export function TaskCard({ task }: { task: Task }) {
         <button
           type="button"
           className="task-preview-head"
-          aria-expanded={expanded}
+          aria-expanded={open ? undefined : expanded}
           aria-controls={`${headingId}-body`}
           onClick={() => {
+            if (open) return;
             if (!expanded) captureAnalytics('task_action', { action: 'expand' });
             setExpanded(!expanded);
           }}
@@ -192,7 +194,7 @@ export function TaskCard({ task }: { task: Task }) {
               />
               {taskLabels[task.status]}
             </span>
-            {chevron}
+            {!open && chevron}
           </span>
           <span className="task-preview-line">
             <Markdown allowedElements={[]} unwrapDisallowed>
@@ -412,6 +414,15 @@ export function Scheduled({
   const schedules = usePageData<Schedule[]>('/api/schedules');
   const tasks = usePageData<Task[]>('/api/tasks');
   const finished = (tasks.data ?? []).filter(closed);
+  const running = new Set(activity.flatMap((item) => (item.taskId ? [item.taskId] : [])));
+  const open = (tasks.data ?? []).filter(
+    (task) =>
+      !closed(task) &&
+      !(
+        task.messageId &&
+        (task.status === 'queued' || task.status === 'working' || running.has(task.id))
+      ),
+  );
   const upcoming = (schedules.data ?? [])
     .filter((schedule) => schedule.enabled && schedule.nextRun)
     .sort((a, b) => a.nextRun!.localeCompare(b.nextRun!) || a.id.localeCompare(b.id));
@@ -429,7 +440,6 @@ export function Scheduled({
     <div className="content-page secondary-page tasks-page">
       <PlanToast />
       <header className="page-heading secondary-heading">
-        <PageTitle path="/tasks" />
         <div className="secondary-heading-actions">
           <Button variant="ghost" size="sm" onClick={() => onAsk('Show my rules')}>
             Rules
@@ -437,9 +447,11 @@ export function Scheduled({
           {!empty && <NewPlan onAsk={onAsk} />}
         </div>
       </header>
-      <p className="schedule-computer-note">
-        Scheduled tasks don't run while your computer is off or asleep.
-      </p>
+      {desktopRuntimeAvailable() && (
+        <p className="schedule-computer-note">
+          Scheduled tasks don't run while your computer is off or asleep.
+        </p>
+      )}
       {schedules.error && (
         <LoadError
           what="schedules"
@@ -507,6 +519,13 @@ export function Scheduled({
             </details>
           )}
         </>
+      )}
+      {open.length > 0 && (
+        <div className="saved-plan-list open-task-list">
+          {open.map((task) => (
+            <TaskCard key={task.id} task={task} />
+          ))}
+        </div>
       )}
       {finished.length > 0 && (
         <details className="schedule-inactive">
