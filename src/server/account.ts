@@ -33,6 +33,7 @@ const accountUpdate = z
     traces: z.boolean().optional(),
     teamBotsNotified: z.literal(true).optional(),
     teamBotsDismissed: z.literal(true).optional(),
+    botsIntroSeen: z.literal(true).optional(),
   })
   .strict();
 
@@ -42,7 +43,7 @@ export function createAccountSession(options: {
   developerIds?: ReadonlySet<string>;
   turnTraceIds?: ReadonlySet<string>;
   analytics?: Analytics;
-  model?(): { provider: string; name: string; configured: boolean };
+  model?(): { provider: string; name: string; configured: boolean; issue?: unknown };
   start?(): Promise<void>;
   onboardingMissing?(): Promise<'brain' | 'email' | null>;
   traces?: boolean;
@@ -154,6 +155,7 @@ export function createAccountSession(options: {
           traces: account.traces,
           teamBotsNotified: account.teamBotsNotified,
           teamBotsDismissed: account.teamBotsDismissed,
+          botsIntroSeen: account.botsIntroSeen,
         },
         capabilities: {
           developer: Boolean(options.developerIds?.has(owner)),
@@ -211,7 +213,11 @@ export function createAccountSession(options: {
         return reply.code(409).send({ error: 'Choose an AI model before continuing.' });
       snapshotAnalytics(options.analytics?.forOwner(owner))?.({
         event: 'model_setup_completed',
-        properties: { provider: selected.provider, model: selected.model },
+        properties: {
+          provider: selected.provider,
+          model: selected.model,
+          check_failed: Boolean(model.issue),
+        },
       });
       reply.header('cache-control', 'no-store');
       return { ok: true };
@@ -262,7 +268,11 @@ export function createAccountSession(options: {
         if (selected?.model)
           completed?.({
             event: 'model_setup_completed',
-            properties: { provider: selected.provider, model: selected.model },
+            properties: {
+              provider: selected.provider,
+              model: selected.model,
+              check_failed: Boolean(model?.issue),
+            },
           });
         completed?.({
           event: 'onboarding_completed',
