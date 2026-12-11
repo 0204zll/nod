@@ -3,6 +3,7 @@ import type { TaskSuggestions } from './onboarding';
 import type { TrustBecause } from './trust';
 import type { AnswerChoices } from './answer-choices';
 import type { ModelIssue, ModelSelection } from './models';
+import type { Bot } from './bots';
 import type { ArtifactType } from './attachment-kind';
 import type { z } from 'zod';
 import type {
@@ -74,6 +75,8 @@ export interface Message {
   cardChoice?: true;
   retryable?: boolean;
   work?: { kind: 'task' | 'schedule'; id: string; title: string; turnId?: string };
+  scheduleId?: string;
+  botId?: string | null;
 }
 export type ApprovalState = 'pending' | 'working' | 'done' | 'declined' | 'expired' | 'uncertain';
 export interface MessageApproval {
@@ -102,6 +105,7 @@ export interface VerificationRequest {
   id: string;
   turnId: string;
   kind: 'payment';
+  botId?: string | null;
 }
 export interface Turn {
   id: string;
@@ -111,10 +115,12 @@ export interface Turn {
   createdAt: string;
   finishedAt?: string | null;
   error?: string | null;
+  botId?: string | null;
 }
 export interface Activity {
   turnId: string;
   taskId: string | null;
+  botId?: string | null;
   title: string | null;
   step: string | null;
   site: string | null;
@@ -276,6 +282,7 @@ export interface AppState {
   chatRecovery?: { turnId: string };
   chatClearedAt?: string;
   tasks?: Task[];
+  bots?: Bot[];
   threadId: string;
   hasEarlierMessages?: boolean;
   hiddenMessageCount?: number;

@@ -55,6 +55,7 @@ export const task = z.object({
   revision: z.int().optional(),
   appliedRevision: z.int().optional(),
   model: modelSelectionInput.nullable().optional(),
+  botId: z.uuid().nullable().optional(),
   work: z.enum(['chat', 'schedule', 'background']).optional(),
   scheduleModel: modelSelectionInput.optional(),
 });
@@ -122,4 +123,6 @@ export const schedule = z.object({
   watch: z.array(z.uuid()).nullable(),
   model: modelSelectionInput.nullable(),
   monthlyUsd: z.number().nullable(),
+  runUsd: z.number().nullable(),
+  botId: z.uuid().nullable().optional(),
 });

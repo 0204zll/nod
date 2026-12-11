@@ -36,6 +36,7 @@ export const createSchema = timingSchema
   .extend({
     title: z.string().trim().min(1),
     prompt: z.string().trim().min(1),
+    botId: z.uuid().optional(),
     baselineObservation: verifiedObservationSchema.optional(),
     watch: watchSchema.optional(),
     model: modelSelectionInput.optional(),
@@ -45,7 +46,7 @@ export const createSchema = timingSchema
     'A recurring schedule needs a five-field cron and no runAt. A one-time schedule needs kind "once", a future runAt with an offset, and no cron or watched accounts. Use an IANA time zone.',
   );
 export const updateSchema = createSchema
-  .omit({ kind: true, watch: true, model: true })
+  .omit({ kind: true, watch: true, model: true, botId: true })
   .partial()
   .extend({
     kind: z.enum(['once', 'recurring']).optional(),

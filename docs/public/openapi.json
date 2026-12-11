@@ -469,7 +469,18 @@
           "model": {
             "anyOf": [{ "$ref": "#/components/schemas/ModelSelection" }, { "type": "null" }]
           },
-          "monthlyUsd": { "type": ["number", "null"] }
+          "monthlyUsd": { "type": ["number", "null"] },
+          "runUsd": { "type": ["number", "null"] },
+          "botId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              { "type": "null" }
+            ]
+          }
         },
         "required": [
           "id",
@@ -487,7 +498,8 @@
           "baselineObservation",
           "watch",
           "model",
-          "monthlyUsd"
+          "monthlyUsd",
+          "runUsd"
         ]
       },
       "ScheduleRun": {
@@ -786,6 +798,16 @@
           "model": {
             "anyOf": [{ "$ref": "#/components/schemas/ModelSelection" }, { "type": "null" }]
           },
+          "botId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              { "type": "null" }
+            ]
+          },
           "work": { "type": "string", "enum": ["chat", "schedule", "background"] },
           "scheduleModel": { "$ref": "#/components/schemas/ModelSelection" }
         },
@@ -884,6 +906,11 @@
           "timeZone": { "type": "string", "minLength": 1 },
           "title": { "type": "string", "minLength": 1 },
           "prompt": { "type": "string", "minLength": 1 },
+          "botId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
           "baselineObservation": {
             "type": "object",
             "properties": {
@@ -980,6 +1007,17 @@
             "anyOf": [{ "$ref": "#/components/schemas/ModelSelection" }, { "type": "null" }]
           },
           "monthlyUsd": { "type": ["number", "null"] },
+          "runUsd": { "type": ["number", "null"] },
+          "botId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              { "type": "null" }
+            ]
+          },
           "phoneOffer": { "$ref": "#/components/schemas/PhoneOffer" }
         },
         "required": [
@@ -998,7 +1036,8 @@
           "baselineObservation",
           "watch",
           "model",
-          "monthlyUsd"
+          "monthlyUsd",
+          "runUsd"
         ]
       },
       "UpdateScheduleBody": {
