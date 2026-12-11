@@ -52,7 +52,7 @@ import { createMemoryRecall } from '../src/server/memory-recall.ts';
 import { createMemoryService } from '../src/server/memory.ts';
 import type { Presentation } from '../src/shared/presentation.ts';
 import { appToolArgs, type AppTool } from '../src/server/app-reads.ts';
-import { withoutSchemaPatterns } from '../src/shared/json-schema.ts';
+import { providerToolSchema, withoutSchemaPatterns } from '../src/shared/json-schema.ts';
 import { sourceReadSchema } from '../src/shared/proactivity.ts';
 import { memoryObjectStore } from './fixtures/object-store.ts';
 import { createCommandRedactor, createErrorRedactor } from '../src/server/redaction.ts';
@@ -194,7 +194,15 @@ async function fixture(
 
 function taskFixture(...[run, overrides = {}, runtimeOptions]: Parameters<typeof fixture>) {
   return fixture(
-    run,
+    async (tools, emit, options, request) => {
+      if (request.includes('without sending anything')) {
+        emit({ type: 'message_start' });
+        emit({ type: 'final', text: 'Synthetic task complete.' });
+        emit({ type: 'message_end', status: 'succeeded' });
+        return;
+      }
+      await run(tools, emit, options, request);
+    },
     {
       taskContext: {
         id: randomUUID(),
@@ -1833,6 +1841,52 @@ test('skill actions keep their required fields and refuse fields from other acti
       },
     },
   );
+  managed.length = 0;
+  await fixture(
+    async (tools) => {
+      const skill = tools.get('skills')!;
+      const call = (args: Record<string, string>) =>
+        validateToolArguments(skill, {
+          type: 'toolCall',
+          id: randomUUID(),
+          name: skill.name,
+          arguments: args,
+        });
+      await skill.execute(call({ action: 'list' }));
+      const refused: Array<Record<string, string>> = [
+        {
+          action: 'save',
+          name: 'synthetic-procedure',
+          description: 'A verified synthetic procedure.',
+          body: 'Read the synthetic record.',
+        },
+        { action: 'patch', name: 'synthetic-procedure', old: 'Read', new: 'Check' },
+      ];
+      for (const args of refused) {
+        let parsed;
+        try {
+          parsed = call(args);
+        } catch {
+          continue;
+        }
+        await assert.rejects(skill.execute(parsed), /Invalid skills input/);
+      }
+      assert.deepEqual(managed, []);
+    },
+    {
+      bot: {
+        id: randomUUID(),
+        uid: 100_001,
+        name: 'Synthetic',
+        job: 'Check a synthetic feed',
+        instructions: '',
+      },
+      manage: async (action, args) => {
+        managed.push({ action, args });
+        return { saved: true };
+      },
+    },
+  );
 });
 
 test('skill reads cannot escape the trusted library or load workspace instructions', async () => {
@@ -1903,7 +1957,10 @@ test('documentation search ranks sections, bounds reads and cannot read files ou
   await writeFile(join(directory, 'private.md'), 'OutsideSecretMarker');
   await symlink(join(directory, 'private.md'), join(root, 'private.md'));
   await symlink(directory, join(root, 'outside'));
-  await writeFile(join(root, 'index.md'), '---\ntitle: What is Nod\n---\nFixture documentation.');
+  await writeFile(
+    join(root, 'index.md'),
+    '---\ntitle: What is Nod\n---\nFixture documentation.\n\n## What Nod can do\n\nFixture capabilities.',
+  );
   await writeFile(join(root, 'noisy.md'), '---\ntitle: Nod apps\n---\nNod. New status.');
   for (let index = 0; index < 9; index++)
     await writeFile(
@@ -1917,6 +1974,7 @@ test('documentation search ranks sections, bounds reads and cannot read files ou
   );
   const docs = createDocumentation(root);
   assert.equal((await docs.search('What is Nod?'))[0].id, 'index');
+  assert.equal((await docs.search('What can you do?'))[0].id, 'index#what-nod-can-do');
   const results = await docs.search('zero data retention');
   assert.equal(results[0].id, 'trust/privacy#zero-data-retention');
   assert.equal(results[0].url, 'https://nod.n8n.io/docs/trust/privacy/#zero-data-retention');
@@ -3163,21 +3221,11 @@ test('bug report actions stay out of background work without a task', async () =
     { background: true, manage },
   );
   assert.deepEqual(managed, []);
-  await fixture(
+  await taskFixture(
     async (tools) => {
       await call(tools, 'nod', draft);
     },
-    {
-      background: true,
-      manage,
-      taskContext: {
-        id: randomUUID(),
-        title: 'Synthetic task',
-        brief: 'Find the synthetic result.',
-        doneWhen: 'The result is delivered.',
-        revision: 1,
-      },
-    },
+    { background: true, manage },
   );
   assert.deepEqual(managed, ['bug_report_draft']);
 });
@@ -3835,6 +3883,56 @@ test('external regex removal keeps valid compound arguments and shared definitio
   });
   assert.equal(Compile(nested as never).Check({ value: { value: 'not-a-match' } }), true);
   assert.deepEqual(withoutSchemaPatterns(nested), nested);
+  const providerInput = {
+    properties: {
+      type: { const: 'items', type: 'string' },
+      const: { const: 'literal-property' },
+      action: {
+        enum: ['list', 'read'],
+        anyOf: [
+          { const: 'list', type: 'string' },
+          { const: 'read', type: 'string' },
+        ],
+      },
+      variant: {
+        oneOf: [
+          {
+            type: 'object',
+            properties: { version: { type: 'number', const: 1 }, payload: { type: 'string' } },
+            required: ['version', 'payload'],
+          },
+          {
+            type: 'object',
+            properties: { version: { type: 'number', const: 2 }, count: { type: 'number' } },
+            required: ['version', 'count'],
+          },
+        ],
+      },
+      tags: { items: { const: 'pinned' } },
+    },
+    required: ['type', 'action'],
+  };
+  const providerNormalized = providerToolSchema(providerInput);
+  assert.deepEqual(providerToolSchema(providerNormalized), providerNormalized);
+  for (const candidate of [
+    {
+      type: 'items',
+      const: 'literal-property',
+      action: 'list',
+      variant: { version: 1, payload: 'ok' },
+      tags: ['pinned'],
+    },
+    { type: 'items', action: 'other' },
+    { type: 'other', action: 'list' },
+    { type: 'items', action: 'read', variant: { version: 3, payload: 'bad' } },
+    { type: 'items', action: 'read', tags: ['unpinned'] },
+  ]) {
+    assert.equal(
+      Compile(providerNormalized as never).Check(candidate),
+      Compile(providerInput as never).Check(candidate),
+    );
+  }
+  assert.deepEqual(providerToolSchema({ const: undefined }), {});
 });
 
 test(
@@ -4181,6 +4279,20 @@ test('scheduled runs never drop substantive plain text and keep conditional watc
   );
   assert.equal(lowercaseQuietPrompts, 1);
   assert.deepEqual(lowercaseQuiet.replies, []);
+
+  const senderText = 'Synthetic storage alert from no_reply@example.test: free space by Friday.';
+  let senderPrompts = 0;
+  const sender = await fixture(
+    async (_tools, emit) => {
+      senderPrompts++;
+      emit({ type: 'message_start' });
+      emit({ type: 'final', text: senderText });
+      emit({ type: 'message_end', status: 'succeeded' });
+    },
+    { background: true, scheduledRun: true },
+  );
+  assert.equal(senderPrompts, 2);
+  assert.deepEqual(sender.replies, [senderText]);
 
   let watchNudgePrompts = 0;
   const watchConfirmedQuiet = await fixture(
@@ -4695,6 +4807,13 @@ describe('memory evidence resend through the runtime', () => {
     const retry = await turn({ ids: ['a', 'b', 'c'] });
     assert.deepEqual(ids(retry), ['c']);
     assert.equal(memory(retry)?.alreadyInConversation, 2);
+  });
+
+  test('a fresh session starts with an empty record even when its first turn fails', async (t) => {
+    const { turn } = await harness(t);
+    await turn({ ids: ['a'], resumed: false });
+    await assert.rejects(turn({ ids: [], resumed: false, fail: true }));
+    assert.deepEqual(ids(await turn({ ids: ['a'] })), ['a']);
   });
 
   test('a turn that compacts and then fails forgets earlier evidence too', async (t) => {

@@ -237,6 +237,12 @@ export interface Workspace {
     purpose?: 'attachment' | 'publication',
   ): Promise<Uint8Array>;
   artifactSize?(threadId: string, path: string, maxBytes: number): Promise<number>;
-  open(input: { threadId: string; workspacePath: string; signal: AbortSignal }): WorkspaceSession;
+  open(input: {
+    threadId: string;
+    workspacePath: string;
+    signal: AbortSignal;
+    bot?: { id: string; uid: number };
+  }): WorkspaceSession;
+  retireBot?(threadId: string, bot: { id: string; uid: number }): Promise<void>;
   dispose(): void | Promise<void>;
 }
