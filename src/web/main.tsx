@@ -4,7 +4,7 @@ import { App } from './app';
 import { AppRoot } from './components/app-boundary';
 import { initializeTheme } from './lib/theme';
 import { initializeFocusVisibility } from './lib/focus';
-import { configureAnalytics } from './lib/analytics-client';
+import { configureAnalytics } from './lib/analytics';
 import { claimAccess, sessionStore } from './lib/session';
 import { recordFeedbackError } from './lib/feedback-errors';
 import './components/dialog.css';
@@ -62,8 +62,6 @@ import './components/telegram-setup.css';
 import './components/models.css';
 import './components/connect-row.css';
 import './components/search-picker.css';
-import './components/sidebar-unread.css';
-import './components/sidebar-toggle.css';
 import './components/action-menu.css';
 import './components/tooltip.css';
 
@@ -75,9 +73,18 @@ window.addEventListener('error', (event) =>
 window.addEventListener('unhandledrejection', (event) =>
   recordFeedbackError('rejection', event.reason),
 );
+let analyticsClientPromise: Promise<typeof import('./lib/analytics-client')> | null = null;
 sessionStore.subscribe(() => {
   const { session } = sessionStore.getSnapshot();
-  configureAnalytics(session?.user ? session.analytics : undefined);
+  const next = session?.user ? session.analytics : undefined;
+  configureAnalytics(next);
+  if (next?.enabled) {
+    analyticsClientPromise ??= import('./lib/analytics-client');
+    void analyticsClientPromise.catch(() => {
+      analyticsClientPromise = null;
+      configureAnalytics(undefined);
+    });
+  }
 });
 
 if (window.location.pathname === '/trust')

@@ -1,10 +1,7 @@
 {
-  "version": "0.10.6",
-  "previousTag": "nod-v0.10.5",
-  "source": "4f06c87443c26becb6c451b1d4825c1a8426a062",
-  "highlights": "This update gets WhatsApp working with Nod again.\n\n## Fixed in this release\n\n- **WhatsApp connects again:** since 1 December, WhatsApp turned away Nod's connection, so setup showed no QR code and linked phones kept trying to reconnect. Nod now connects with the version WhatsApp currently accepts, and the QR code shows again. A phone you linked earlier tries to reconnect by itself after the update. If WhatsApp still shows as disconnected, open **Channels** and select **Reconnect** on WhatsApp.",
-  "video": {
-    "url": "https://github.com/user-attachments/assets/a6d99e04-bb4b-43ad-9afe-134a0ff8dffd",
-    "releaseSha256": "dc6ab354d7888e1963a07534265b43219b67c1a1ffca2481ff4e8ec1a6908659"
-  }
+  "version": "0.10.14",
+  "previousTag": "nod-v0.10.13",
+  "source": "280cc45150a478983dbe671180406061d5e3a7c5",
+  "highlights": "## Fixed in this release\n\n- **Reconnecting a Claude plan:** **Reconnect** now always opens Anthropic's sign-in page, even when Claude Code says you're already signed in. This replaces a Claude Code login that has expired.\n- **Claude plan sign-in that doesn't start:** If Claude Code doesn't start sign-in within 15 seconds, Nod now tells you so. Try connecting again.\n- **Bots and skills:** Bots no longer try to save or change skills and fail. They still read and follow Nod's skills, and only Nod saves or changes them.\n\n## Also in this release\n\n- **Tell your bots apart:** A bot with a 3D avatar now colors its chat in its avatar's color. You can see at a glance whose chat you're in.\n- **Pick the right account:** When you choose a bot's model, the list names the account each model comes from. Two connections to the same provider no longer look alike.",
+  "video": null
 }
