@@ -51,7 +51,7 @@ import { createArtifactFiles } from '../main/artifact-files.mjs';
 import { createDesktopLifecycle, startupErrorDetails } from '../main/lifecycle.mjs';
 import { createMacEncryption } from '../main/mac-encryption.mjs';
 import { computerNames, waitFor } from '../runtime/index.mjs';
-import { appOpenPath } from '../main/app-links.mjs';
+import { appOpenPath, appWindowPath } from '../main/app-links.mjs';
 import { trustSystemCertificates } from '../main/system-certificates.mjs';
 import { createStartupFeedbackClient } from '../main/feedback-client.mjs';
 import appPages from '../../src/shared/app-pages.json' with { type: 'json' };
@@ -107,6 +107,22 @@ test('external app links can only open named screens without action data', () =>
     `nod://open${prepared}/../apps`,
   ])
     assert.equal(appOpenPath(value, appPages), null);
+});
+
+test('app windows keep their access on every in-app page and no other', () => {
+  const bot = `/bot/${randomUUID()}`;
+  for (const path of [...Object.keys(appPages), '/settings/skills', bot, '/vault/item-id'])
+    assert.equal(appWindowPath(path, appPages), true, path);
+  for (const path of [
+    '/bot/not-an-id',
+    `${bot}/extra`,
+    `/bot/${randomUUID()}x`,
+    '/bot',
+    '/api/session',
+    '/settings/unknown',
+  ])
+    assert.equal(appWindowPath(path, appPages), false, path);
+  assert.equal(appOpenPath(`nod://open${bot}`, appPages), null);
 });
 import {
   createDesktopUpdater,
@@ -685,6 +701,7 @@ async function runningDesktop(
     readFileSync: (path) =>
       JSON.stringify(path.endsWith('posthog-host.json') ? posthogHost : appPages),
     appOpenPath,
+    appWindowPath,
     Buffer,
     trustSystemCertificates: trustCertificates,
     createStartupFeedbackClient,
@@ -2042,6 +2059,81 @@ test('a WSL install that Nod ran reports the first ready private computer once, 
   }
 });
 
+test('a WSL failure after Welcome reports its WSL code once a launch, only while usage sharing is on', async (t) => {
+  const failures = [
+    { code: 'NOD_WSL_REQUIRED', wslCode: 'HCS_E_SERVICE_NOT_AVAILABLE', exitCode: 4294967295 },
+    { code: 'NOD_WSL_REQUIRED', wslCode: 'HCS_E_SERVICE_NOT_AVAILABLE', exitCode: 4294967295 },
+    { wslCode: 'E_ACCESSDENIED', exitCode: 4294967295, step: 'import' },
+    { code: 'NOD_COMPUTER_STORAGE_FULL' },
+  ];
+  for (const usageData of [false, true]) {
+    let attempt = 0;
+    const f = await runningDesktop(
+      t,
+      async (resource) =>
+        new URL(resource).pathname === '/api/session'
+          ? Response.json({
+              settings: { usageData, onboardingCompleted: true },
+              analytics: { enabled: true },
+            })
+          : Response.json({ ok: true }),
+      {
+        initialState: 'fresh',
+        platform: 'win32',
+        packaged: true,
+        buildMetadata: { release: true },
+        allowStart: true,
+        installWsl: async () => assert.fail('No install is needed.'),
+        prepareRuntime: async () => {
+          throw Object.assign(new Error('Synthetic private-path WSL failure'), failures[attempt++]);
+        },
+      },
+    );
+    const events = () => f.nativeAnalytics.filter((item) => item.event === 'wsl_failure_observed');
+    try {
+      await mkdir(f.profileRoot, { recursive: true });
+      await writeFile(
+        join(f.profileRoot, 'wsl-install.json'),
+        JSON.stringify({ requestedAt: '2020-01-01T10:00:00.000Z', trigger: 'automatic' }),
+      );
+      await f.launch();
+      await f.prepare();
+      for (let retry = 1; retry < failures.length; retry++) {
+        await waitFor(() => assert.equal(attempt, retry), { attempts: 80, interval: 10 });
+        await f.prepare({ retry: true });
+      }
+      await waitFor(() => assert.equal(attempt, failures.length), { attempts: 80, interval: 10 });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      if (!usageData) {
+        assert.equal(events().length, 0);
+        continue;
+      }
+      assert.deepEqual(
+        events().map(({ properties }) =>
+          Object.fromEntries(
+            Object.entries(properties).filter(([key]) => key.startsWith('failure_')),
+          ),
+        ),
+        [
+          {
+            failure_code: 'NOD_WSL_REQUIRED',
+            failure_wsl_code: 'HCS_E_SERVICE_NOT_AVAILABLE',
+            failure_exit_code: 4294967295,
+          },
+          {
+            failure_wsl_code: 'E_ACCESSDENIED',
+            failure_exit_code: 4294967295,
+            failure_step: 'import',
+          },
+        ],
+      );
+      assert.doesNotMatch(JSON.stringify(events()), /private-path/);
+    } finally {
+      await f.close();
+    }
+  }
+});
+
 test('the installer hands its WSL install to the app and markers without a trigger stay silent', async (t) => {
   for (const handoff of [false, true]) {
     const f = await runningDesktop(
@@ -2147,6 +2239,75 @@ test('a WSL install still waiting for a restart shows the restart step instead o
         () => '',
       );
       assert.doesNotMatch(log, /WSL install failed/);
+    } finally {
+      await f.close();
+    }
+  }
+});
+
+test('a failed WSL install names the Windows exit code and offers Install WSL again', async (t) => {
+  for (const exitCode of [1, 1223, undefined]) {
+    let installs = 0;
+    const f = await runningDesktop(
+      t,
+      async (resource, options) =>
+        new URL(resource).pathname === '/api/account' && options?.method === 'PATCH'
+          ? Response.json({ settings: { usageData: true } })
+          : Response.json({ ok: true }),
+      {
+        initialState: 'fresh',
+        platform: 'win32',
+        allowStart: true,
+        prompt: async () => ({ response: 0 }),
+        installWsl: async () => {
+          installs++;
+          throw Object.assign(new Error('Nod runtime command failed (synthetic).'), { exitCode });
+        },
+        prepareRuntime: async () => {
+          throw Object.assign(new Error('Synthetic WSL missing'), { code: 'NOD_WSL_REQUIRED' });
+        },
+      },
+    );
+    try {
+      await f.storage.store.save({ welcome: { usageData: true, continued: true } });
+      await f.launch();
+      await f.prepare();
+      await waitFor(
+        () => {
+          assert.equal(installs, 1);
+          const runtime = f.status().runtime;
+          assert.equal(runtime?.phase, 'error');
+          assert.equal(runtime?.needsWsl, true);
+          assert.match(
+            runtime?.message ?? '',
+            exitCode === 1223
+              ? /^WSL wasn’t installed because the Windows administrator prompt was cancelled\. Select Install WSL to try again\.$/
+              : exitCode === 1
+                ? /^Windows couldn’t install WSL \(exit code 1\)\. Select Install WSL to try again\./
+                : /^Windows couldn’t install WSL\. Select Install WSL to try again\./,
+          );
+          assert.deepEqual(
+            JSON.parse(
+              JSON.stringify(
+                f.children[0].sent.filter((message) => message.type === 'nod-runtime').at(-1)
+                  ?.error,
+              ),
+            ),
+            { code: 'NOD_WSL_REQUIRED', message: runtime.message },
+          );
+        },
+        { attempts: 80, interval: 10 },
+      );
+      const engine = f.windows.find((window) => window.url?.startsWith('http://'));
+      assert.ok(engine);
+      await assert.rejects(
+        f.handlers.get('nod:runtime:install-wsl')({
+          sender: engine.webContents,
+          senderFrame: engine.webContents.mainFrame,
+        }),
+        /synthetic/,
+      );
+      assert.equal(installs, 2);
     } finally {
       await f.close();
     }
@@ -2373,6 +2534,7 @@ test('local selection shows startup progress and hands off to app onboarding bef
       const page = new JSDOM(html, {
         url: 'file:///synthetic/setup.html?firstSetup=true',
         runScripts: 'outside-only',
+        pretendToBeVisual: true,
       });
       t.after(() => page.window.close());
       page.window.matchMedia = () => ({ matches: true });
@@ -2525,6 +2687,7 @@ test('native startup recovery keeps current status and serializes retry, prerequ
       const page = new JSDOM(await readFile(join(output, 'index.html'), 'utf8'), {
         url: 'file:///synthetic/setup.html?firstSetup=false',
         runScripts: 'outside-only',
+        pretendToBeVisual: true,
       });
       t.after(() => page.window.close());
       const initial = deferred();
@@ -2599,7 +2762,12 @@ test('native startup recovery keeps current status and serializes retry, prerequ
           ?.textContent.includes('Synthetic retry failed'),
       );
       publish({ phase: 'preparing', runtime: { phase: 'downloading', progress: 0.42 } });
-      await settle(() => page.window.document.querySelector('progress')?.value === 0.42);
+      await settle(
+        () =>
+          page.window.document
+            .querySelector('[role="progressbar"]')
+            ?.getAttribute('aria-valuenow') === '0.42',
+      );
       assert.equal(page.window.document.querySelector('[role="alert"]'), null);
       assert.equal(page.window.document.querySelector('.recovery-actions button'), null);
       publish({ phase: 'error', error: 'Synthetic prerequisite failure', needsWsl: true });
@@ -2640,6 +2808,7 @@ test('native startup preserves saved metadata failures until retry without repla
       const page = new JSDOM(await readFile(join(output, 'index.html'), 'utf8'), {
         url: 'file:///synthetic/setup.html?firstSetup=true',
         runScripts: 'outside-only',
+        pretendToBeVisual: true,
       });
       t.after(() => page.window.close());
       const metadata = deferred();
@@ -6440,6 +6609,7 @@ test('remote setup remains visible and navigable while the encrypted server toke
     const page = new JSDOM(html, {
       url: `file:///synthetic/setup.html?${new URLSearchParams(window.query)}`,
       runScripts: 'outside-only',
+      pretendToBeVisual: true,
     });
     t.after(() => page.window.close());
     page.window.matchMedia = () => ({ matches: false });
@@ -7079,6 +7249,7 @@ test('native onboarding replay keeps server recovery reachable without restartin
         const page = new JSDOM(html, {
           url: `file:///synthetic/setup.html?${new URLSearchParams(window.query)}`,
           runScripts: 'outside-only',
+          pretendToBeVisual: true,
         });
         t.after(() => page.window.close());
         page.window.matchMedia = () => ({ matches: false });
@@ -12685,6 +12856,7 @@ test('the built startup report form requires exact review and keeps uncertain se
   const page = new JSDOM(await readFile(join(output, 'index.html'), 'utf8'), {
     url: 'file:///synthetic/setup.html?firstSetup=false',
     runScripts: 'outside-only',
+    pretendToBeVisual: true,
   });
   t.after(() => page.window.close());
   const requests = [];
