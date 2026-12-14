@@ -35,7 +35,7 @@ const features = [
 
 function Parade() {
   const available = useClayAvailable();
-  if (!available) return <div className="meet-nods-parade" aria-hidden="true" />;
+  if (!available) return null;
   const row = (copy: number) =>
     avatars.map((config, index) => (
       <span key={`${copy}-${config.character}`} className="meet-nods-walker">
