@@ -62,7 +62,7 @@ export const CHARACTER_OPTIONS = labels(CHARACTERS);
 
 const SETTLE = 0.9;
 
-const BLANK = { update() {}, render() {}, destroy() {} };
+const BLANK = { update() {}, render() {}, moving: () => false, destroy() {} };
 
 const MOMENT = 1.6;
 const MOMENT_GAP = 14000;
@@ -123,7 +123,7 @@ export function createAvatar(host, config, opts = {}) {
   let lastMoment = performance.now() - Math.random() * MOMENT_GAP;
 
   const syncTicker = () => {
-    if (visible && (playing || awake > 0 || hovered || settling > 0)) ticker.add(api);
+    if (visible && (playing || awake > 0 || hovered || settling > 0 || renderer.moving())) ticker.add(api);
     else ticker.remove(api);
   };
 
@@ -166,6 +166,7 @@ export function createAvatar(host, config, opts = {}) {
   const onMove = (event) => {
     if (!hovered) return;
     const box = host.getBoundingClientRect();
+    if (!box.width || !box.height) return;
     const x = (event.clientX - box.left) / box.width - 0.5;
     const y = (event.clientY - box.top) / box.height - 0.5;
     rig.look = [Math.max(-0.7, Math.min(0.7, x * 1.4)), Math.max(-0.3, Math.min(0.3, y * 0.6))];

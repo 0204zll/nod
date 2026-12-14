@@ -583,6 +583,8 @@ function ready(pending) {
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depth, 0);
       gl.drawBuffers([gl.NONE]);
       gl.readBuffer(gl.NONE);
+      const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      if (status !== gl.FRAMEBUFFER_COMPLETE) throw new Error(`Shadow framebuffer ${size} incomplete: 0x${status.toString(16)}`);
       return { size, step, bias, depth, view };
     });
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -946,6 +948,7 @@ export function createClay(host, cfg, opts = {}) {
       draw(ctx, px, layers, sheet, p, opts, eyes, size);
       lastDrawn = moving ? null : { px, pose: { ...p } };
     },
+    moving: () => swap < 1 || dye < 1,
     destroy() {
       live.delete(redraw);
       watch?.disconnect();
