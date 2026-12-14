@@ -1,6 +1,6 @@
 import { lazy, Suspense, useState, useEffect, useRef, type ReactNode } from 'react';
 import type { Task } from '../../shared/contracts';
-import { botInstructionsLimit, botNameLimit } from '../../shared/bot-profile';
+import { botInstructionsLimit, botNameLimit, type BotOpenSource } from '../../shared/bot-profile';
 import { defaultNodClayAvatar, parseClayAvatar } from '../../shared/clay-avatar';
 import { api, errorMessage } from '../lib/api';
 import { botsChanged, toast, type Bot } from '../lib/bots';
@@ -412,7 +412,7 @@ export function CreateBotDialog({
   initial,
   onCreated,
 }: {
-  initial: { name: string; avatar: string; clayAvatar: string };
+  initial: { name: string; avatar: string; clayAvatar: string; source: BotOpenSource };
   onCreated(bot: Bot): void;
 }) {
   const available = useClayAvailable();
@@ -432,7 +432,7 @@ export function CreateBotDialog({
       const created = await api<Bot>('/api/bots', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ name: nextName, avatar: nextAvatar }),
+        body: JSON.stringify({ name: nextName, avatar: nextAvatar, source: initial.source }),
       });
       botsChanged();
       createdBot.current = true;
