@@ -2497,6 +2497,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       ? providerChannel
       : 'other') as 'web' | 'telegram' | 'whatsapp' | 'other',
     background: Boolean(turn.background),
+    chat: (turn.bot_id ? 'bot' : 'nod') as 'nod' | 'bot',
     ...model,
   };
   let outcome: Extract<AnalyticsEvent, { event: 'turn_completed' }>['properties']['outcome'] =

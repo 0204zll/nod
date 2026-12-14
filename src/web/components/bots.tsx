@@ -14,7 +14,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import type { Activity, Schedule, Task } from '../../shared/contracts';
-import { botEmojis, pickBotName } from '../../shared/bot-profile';
+import { botEmojis, pickBotName, type BotOpenSource } from '../../shared/bot-profile';
 import { defaultNodClayAvatar, parseClayAvatar, pickBotClayAvatar } from '../../shared/clay-avatar';
 import { api, errorMessage } from '../lib/api';
 import { botActivity, botPath, botsChanged, toast, type Bot } from '../lib/bots';
@@ -107,8 +107,8 @@ export function Toasts() {
   ) : null;
 }
 
-export function newBot() {
-  window.dispatchEvent(new Event('nod:new-bot'));
+export function newBot(source: BotOpenSource) {
+  window.dispatchEvent(new CustomEvent<BotOpenSource>('nod:new-bot', { detail: source }));
 }
 
 async function removeBot(id: string) {
@@ -409,7 +409,7 @@ export function BotNav({
   return (
     <nav className="bot-nav" aria-label="Chats">
       <div className="bot-top">
-        <Button variant="ghost" size="icon" aria-label="New nod" onClick={newBot}>
+        <Button variant="ghost" size="icon" aria-label="New nod" onClick={() => newBot('sidebar')}>
           <Plus size={16} aria-hidden="true" />
         </Button>
       </div>
@@ -642,15 +642,17 @@ export function NewBotDialog({ bots, onCreated }: { bots: Bot[]; onCreated(bot: 
     name: string;
     avatar: string;
     clayAvatar: string;
+    source: BotOpenSource;
   }>();
   useEffect(() => {
-    const show = () => {
+    const show = (event: Event) => {
+      const source = (event as CustomEvent<BotOpenSource>).detail;
       const free = botEmojis.filter((emoji) => !bots.some((bot) => bot.avatar === emoji));
       const choices = free.length ? free : botEmojis;
       const name = pickBotName(bots.map((bot) => bot.name));
       const avatar = choices[Math.floor(Math.random() * choices.length)]!;
       const clayAvatar = pickBotClayAvatar(bots.map((bot) => bot.avatar));
-      setInitial((last) => ({ key: (last?.key ?? 0) + 1, name, avatar, clayAvatar }));
+      setInitial((last) => ({ key: (last?.key ?? 0) + 1, name, avatar, clayAvatar, source }));
     };
     window.addEventListener('nod:new-bot', show);
     return () => window.removeEventListener('nod:new-bot', show);

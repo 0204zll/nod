@@ -498,7 +498,7 @@ export default function WorkspaceView({
               setIntroClosed(true);
               void account.onBotsIntroSeen();
             }}
-            onCreate={newBot}
+            onCreate={() => newBot('intro')}
           />
         </Suspense>
       )}

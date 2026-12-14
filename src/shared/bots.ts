@@ -13,6 +13,8 @@ export {
   botName,
   botNameLimit,
   botNames,
+  botOpenSources,
+  type BotOpenSource,
   pickBotName,
 } from './bot-profile.ts';
 

@@ -26,6 +26,8 @@ export const botNames = [
   'Skye',
 ] as const;
 export const botNameLimit = 24;
+export const botOpenSources = ['intro', 'sidebar', 'commands'] as const;
+export type BotOpenSource = (typeof botOpenSources)[number];
 
 export function pickBotName(usedNames: readonly string[]) {
   const used = new Set(usedNames.map((name) => name.trim().toLowerCase()));
