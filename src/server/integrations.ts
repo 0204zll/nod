@@ -1750,6 +1750,7 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
     signal?: AbortSignal,
     expectedBinding?: string,
     work: 'read' | 'background' | 'action' = 'action',
+    discovery = false,
   ) {
     assertOwner(ownerId);
     signal?.throwIfAborted();
@@ -1828,12 +1829,13 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
         const services = knownServices(ownerRows);
         let tools: Record<string, unknown> = {};
         let suggestions: IntegrationSearch['suggestions'] = [];
+        const schemaLimit = discovery ? 20 : 3;
         let searched = false;
         let failed: unknown;
         const searchManagedRows = async (targetRows: ConnectionRow[]) => {
           const found = await withAccountSession(ownerId, targetRows, signal, async (session) => {
             signal?.throwIfAborted();
-            return session.search(query, signal);
+            return session.search(query, signal, schemaLimit);
           });
           for (const action of Object.keys(found.tools as Record<string, unknown>))
             offeredActions.add(action);
@@ -1948,6 +1950,14 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
         const exactMatch = exact.length === requested.size;
         const selected = exactMatch ? exact : catalog;
         const indexed = !exactMatch && selected.length > 6;
+        let spare = discovery ? 12_000 : 0;
+        const include = (index: number, definition: object) => {
+          if (index >= schemaLimit || spare <= 0) return false;
+          const size = JSON.stringify(definition).length;
+          if (size > spare) return false;
+          spare -= size;
+          return true;
+        };
         return {
           ...search,
           ...(!exactMatch && /^[A-Z][A-Z0-9_]+$/.test(query)
@@ -1959,7 +1969,11 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
             Object.fromEntries(
               selected.map(([name, definition], index) => [
                 name,
-                !indexed || index < 3 || !definition || typeof definition !== 'object'
+                !indexed ||
+                index < 3 ||
+                !definition ||
+                typeof definition !== 'object' ||
+                include(index, definition)
                   ? definition
                   : {
                       description: (definition as { description?: unknown }).description,

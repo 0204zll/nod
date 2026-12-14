@@ -2133,7 +2133,7 @@ async function initializeApplication(
       );
       return accounts.filter((account) => account !== undefined);
     },
-    search: async (account: AppAccount, query: string, signal: AbortSignal) => {
+    search: async (account: AppAccount, query: string, signal: AbortSignal, discovery = false) => {
       signal.throwIfAborted();
       if ((await integrations.binding(account.connectionId)) !== account.binding)
         throw new Error('This connected account changed.');
@@ -2145,6 +2145,7 @@ async function initializeApplication(
         signal,
         undefined,
         'background',
+        discovery,
       );
     },
     read: async (
@@ -2209,6 +2210,7 @@ async function initializeApplication(
           account,
           `${account.name} recent activity messages events tasks projects documents`,
           signal,
+          true,
         ),
     },
     telegram: async () =>
@@ -2371,7 +2373,20 @@ async function initializeApplication(
             : `\nReply with only JSON with one property, ${JSON.stringify(question.name)}. Its value must be one of: ${values}.`;
       }
       return trustCurator.configured
-        ? trustCurator.curate({ task: 'review', instructions, input, responseSchema }, signal)
+        ? trustCurator.curate(
+            {
+              task: 'review',
+              instructions,
+              input,
+              responseSchema,
+              varies: !question
+                ? 'action'
+                : question.name === 'readOnly'
+                  ? 'action.arguments'
+                  : undefined,
+            },
+            signal,
+          )
         : undefined;
     },
     ...(adapters.trustModel === 'decision' && adapters.trustDecisions
