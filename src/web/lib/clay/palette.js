@@ -1,5 +1,4 @@
 export const INK = '#1b1b1b';
-export const PAPER = '#f6f3ec';
 
 function oklch(L, C, H) {
   const h = (H * Math.PI) / 180;
@@ -46,10 +45,11 @@ export const COLORS = [
   sheet('mint', 'Mint', 0.82, 0.1, 183),
   sheet('sky', 'Sky', 0.79, 0.11, 238),
   sheet('iris', 'Iris', 0.75, 0.13, 292),
-  sheet('chalk', 'Chalk', 0.95, 0.012, 90, null, { ramp: [oklch(0.58, 0.024, 262), oklch(0.76, 0.018, 258), oklch(0.925, 0.012, 95), oklch(0.985, 0.006, 95)] }),
-  sheet('ink', 'Charcoal', 0.3, 0.006, 270, null, { ramp: [oklch(0.13, 0.008, 270), oklch(0.2, 0.008, 270), oklch(0.3, 0.008, 265), oklch(0.47, 0.01, 260)], ink: PAPER }),
+  sheet('ink', 'Charcoal', 0.75, 0, 0, null, { ramp: [oklch(0.45, 0, 0), oklch(0.605, 0, 0), oklch(0.75, 0, 0), oklch(0.835, 0, 0)] }),
 ];
 
+export const WHITE = sheet('white', 'White', 0.95, 0.012, 90, null, { ramp: [oklch(0.58, 0.024, 262), oklch(0.76, 0.018, 258), oklch(0.925, 0.012, 95), oklch(0.985, 0.006, 95)] });
+export const BLACK = sheet('black', 'Black', 0.3, 0.006, 270, null, { ramp: [oklch(0.13, 0.008, 270), oklch(0.2, 0.008, 270), oklch(0.3, 0.008, 265), oklch(0.47, 0.01, 260)] });
 export const ORANGE = sheet('orange', 'Orange', 0.71, 0.17, 47);
 
 const byId = Object.fromEntries(COLORS.map((c) => [c.id, c]));

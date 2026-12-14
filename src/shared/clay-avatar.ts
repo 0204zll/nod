@@ -24,7 +24,6 @@ export const clayColors = [
   'mint',
   'sky',
   'iris',
-  'chalk',
   'ink',
 ] as const;
 
@@ -39,50 +38,61 @@ export interface ClayAvatarConfig {
 export const defaultNodClayAvatar: ClayAvatarConfig = { character: 'nod', color: 'pink' };
 export const defaultBotClayAvatar: ClayAvatarConfig = { character: 'ball', color: 'pink' };
 
-const formerCharacters: Record<string, ClayCharacter> = {
-  blob: 'ball',
-  diamond: 'crystal',
-  pill: 'drop',
-  bolt: 'crystal',
-  star: 'crystal',
-  cube: 'ball',
+const formerLookalikes: Record<string, ClayCharacter> = {
   sphere: 'ball',
-  clover: 'flower',
-  hexagon: 'crystal',
-  triangle: 'drop',
-  robot: 'ball',
-  pet: 'ball',
-  rover: 'ball',
-  computer: 'ball',
-  'ufo-2': 'crystal',
-  helmet: 'ball',
-  bear: 'dog',
-  'penguin-2': 'penguin',
-  mushroom: 'flower',
-  floppy: 'ball',
-  elephant: 'dog',
-  octopus: 'ghost',
-  hedgehog: 'fox',
-  phone: 'ball',
-  tv: 'ball',
-  monitor: 'ball',
-  handheld: 'ball',
-  top: 'drop',
-  unicycle: 'ball',
-  'floppy-bot': 'ball',
-  cloud: 'ball',
+  diamond: 'crystal',
   'crystal-kite': 'crystal',
   'crystal-scoop-wide': 'crystal',
-  invader: 'ghost',
+  clover: 'flower',
+  bear: 'dog',
+  'penguin-2': 'penguin',
   'pixel-heart': 'heart',
-  'pixel-skull': 'ghost',
   'pixel-cat': 'cat',
-  'pixel-slime': 'drop',
-  'pixel-rocket': 'pencil',
-  'pixel-cactus': 'flower',
-  'pixel-potion': 'drop',
-  'pixel-star': 'crystal',
 };
+
+const formerCharacters = new Set([
+  'blob',
+  'pill',
+  'bolt',
+  'star',
+  'cube',
+  'hexagon',
+  'triangle',
+  'robot',
+  'pet',
+  'rover',
+  'computer',
+  'ufo-2',
+  'helmet',
+  'mushroom',
+  'floppy',
+  'elephant',
+  'octopus',
+  'hedgehog',
+  'phone',
+  'tv',
+  'monitor',
+  'handheld',
+  'top',
+  'unicycle',
+  'floppy-bot',
+  'cloud',
+  'invader',
+  'pixel-skull',
+  'pixel-slime',
+  'pixel-rocket',
+  'pixel-cactus',
+  'pixel-potion',
+  'pixel-star',
+]);
+
+function formerCharacter(saved: string, value: string): ClayCharacter | null {
+  if (Object.hasOwn(formerLookalikes, saved)) return formerLookalikes[saved]!;
+  if (!formerCharacters.has(saved)) return null;
+  let hash = 2166136261;
+  for (let i = 0; i < value.length; i += 1) hash = Math.imul(hash ^ value.charCodeAt(i), 16777619);
+  return clayCharacters[(hash >>> 0) % clayCharacters.length]!;
+}
 
 const characterSet = new Set<string>(clayCharacters);
 const colorSet = new Set<string>(clayColors);
@@ -99,9 +109,7 @@ export function parseClayAvatar(value: string): ClayAvatarConfig | null {
   if (!rest.every((part) => formerAccessory.test(part))) return null;
   const character = characterSet.has(saved)
     ? (saved as ClayCharacter)
-    : Object.hasOwn(formerCharacters, saved)
-      ? formerCharacters[saved]!
-      : null;
+    : formerCharacter(saved, value);
   if (!character) return null;
   return { character, color: color as ClayColor };
 }
@@ -117,7 +125,7 @@ export const defaultBotClayPresets: readonly string[] = [
   'dog:sky',
   'cat:iris',
   'frog:leaf',
-  'ghost:chalk',
+  'ghost:ink',
   'penguin:sky',
   'flower:pink',
 ].map((preset) => `clay:${preset}`);

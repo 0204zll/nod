@@ -233,11 +233,6 @@ body {
   --tone-c: 0.13;
   --tone-h: 292;
 }
-:is(.app-shell, .bot-tone)[data-tone='chalk'] {
-  --tone-l: 0.86;
-  --tone-c: 0;
-  --tone-h: 0;
-}
 :is(.app-shell, .bot-tone)[data-tone='ink'] {
   --tone-l: 0.75;
   --tone-c: 0;

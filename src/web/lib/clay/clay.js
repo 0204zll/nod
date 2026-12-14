@@ -1,5 +1,5 @@
 import { restPose, ticker } from './rig.js';
-import { roles, rgb, PAPER, ORANGE } from './palette.js';
+import { roles, rgb, ORANGE, WHITE, BLACK as BLACK_CARD } from './palette.js';
 import { build, seeded } from './mesh.js';
 import { MODELS, FLOOR } from './models.js';
 import { finish, onFinish } from './finish.js';
@@ -591,7 +591,7 @@ function ready(pending) {
     gl.uniform1i(uni.uGrain, 0);
     gl.uniform1i(uni.uShade, 1);
     gl.uniform1i(uni.uLie, 2);
-    gl.uniform3fv(uni.uPale, roles('chalk').ramp.flatMap(rgb));
+    gl.uniform3fv(uni.uPale, WHITE.ramp.flatMap(rgb));
     gl.uniform3fv(uni.uOrange, ORANGE.ramp.flatMap(rgb));
     gl.enable(gl.DEPTH_TEST);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -829,11 +829,10 @@ function draw(ctx, px, layers, sheet, pose, opts, eyes = 1, size = 0) {
 const MOVE = { IN: 0.95, CHANGE: 1.3, OUT: 0.26, AT: 0.26 };
 const DYE = 0.22;
 const within = (v) => Math.max(0, Math.min(1, v));
-const BLACK = Float32Array.from(roles('ink').ramp.flatMap(rgb));
+const BLACK = Float32Array.from(BLACK_CARD.ramp.flatMap(rgb));
 const sheetOf = (color) => {
   const c = roles(color);
-  const card = roles(c.ink === PAPER ? 'chalk' : 'ink');
-  return Float32Array.from([...c.ramp.flatMap(rgb), ...rgb(c.ink), ...card.ramp.flatMap(rgb)]);
+  return Float32Array.from([...c.ramp.flatMap(rgb), ...rgb(c.ink), ...BLACK]);
 };
 const named = (id) => (Object.hasOwn(MODELS, id) ? id : Object.keys(MODELS)[0]);
 const modelOf = (id) => fold(id, (darkPage() && MODELS[id].dark) || MODELS[id]);
