@@ -13173,17 +13173,98 @@ test('Composio failure envelopes reject with the provider error', async (t) => {
     gmail: 'fixture-account',
     slack: 'fixture-account',
   });
-  for (const failure of [
-    { data: {}, error: 'Fixture rate limit', logId: 'log-fixture', resultType: 'failed' },
-    { data: {}, error: null, logId: 'log-fixture', resultType: 'failed' },
-    {
-      data: { successful: false, error: 'Fixture rate limit' },
-      error: null,
-      resultType: 'completed',
-    },
-  ]) {
+  for (const [action, failure, expectedStatus] of [
+    [
+      'GMAIL_SEND_EMAIL',
+      { data: {}, error: 'Fixture rate limit', logId: 'log-fixture', resultType: 'failed' },
+      undefined,
+    ],
+    [
+      'GMAIL_SEND_EMAIL',
+      { data: {}, error: null, logId: 'log-fixture', resultType: 'failed' },
+      undefined,
+    ],
+    [
+      'GMAIL_SEND_EMAIL',
+      {
+        data: { successful: false, status: 429, error: 'Fixture rate limit' },
+        error: null,
+        resultType: 'completed',
+      },
+      429,
+    ],
+    [
+      'SLACK_LIST_ALL_CHANNELS',
+      {
+        data: { ok: false, error: 'Slack API error: ratelimited' },
+        error: null,
+        resultType: 'completed',
+      },
+      429,
+    ],
+    [
+      'GMAIL_FETCH_EMAILS',
+      {
+        data: { successful: false, status_code: 503, error: 'Service unavailable' },
+        error: null,
+        resultType: 'completed',
+      },
+      503,
+    ],
+    [
+      'GMAIL_FETCH_EMAILS',
+      {
+        data: { successful: false, error: 'Mentioned HTTP 429 inside an email body' },
+        error: null,
+        resultType: 'completed',
+      },
+      undefined,
+    ],
+    [
+      'GMAIL_FETCH_EMAILS',
+      {
+        data: { successful: false, error: { code: 429, message: 'Quota exceeded' } },
+        error: null,
+        resultType: 'completed',
+      },
+      429,
+    ],
+    [
+      'GMAIL_FETCH_EMAILS',
+      {
+        data: { successful: false, error: 'Google API error 502: Bad gateway' },
+        error: null,
+        resultType: 'completed',
+      },
+      undefined,
+    ],
+    [
+      'GMAIL_FETCH_EMAILS',
+      {
+        data: { successful: false, code: 401, error: { code: 403, message: 'Forbidden' } },
+        error: null,
+        resultType: 'completed',
+      },
+      undefined,
+    ],
+    [
+      'GMAIL_FETCH_EMAILS',
+      {
+        data: { successful: false, code: 500, error: 'Internal vendor error' },
+        error: null,
+        resultType: 'completed',
+      },
+      undefined,
+    ],
+  ] as const) {
     result = failure;
-    await assert.rejects(session.execute('GMAIL_SEND_EMAIL', {}, 'fixture-account'));
+    await assert.rejects(
+      session.execute(action, {}, 'fixture-account'),
+      (error: Error & { status?: number }) => {
+        assert.equal(error.status, expectedStatus);
+        return true;
+      },
+    );
   }
   for (const failure of [
     { error: 'HTTP 403: Permission denied.', data: {} },
@@ -15961,7 +16042,8 @@ test(
   { skip: !process.env.TEST_DATABASE_URL },
   async (t) => {
     const owner = 'local-development';
-    const f = await appsFixture(t);
+    const captured: import('../src/server/analytics.ts').AnalyticsEvent[] = [];
+    const f = await appsFixture(t, {}, { analytics: (event) => captured.push(event) });
     f.provider.supportedServices = [...integrationServiceIds, 'github'];
     await f.pool.query(
       `INSERT INTO app_connections(owner_id,slug,pending_account_id,callback_hash,callback_expires,provider_id)
@@ -16024,6 +16106,33 @@ test(
           f.session.execute = execute;
         }
       });
+    await t.test('beforeDispatch abort emits no service_used event and marks notRun', async () => {
+      const beforeEvents = captured.filter((event) => event.event === 'service_used').length;
+      const beforeExecutions = f.executed.length;
+      await assert.rejects(
+        f.service.executeApproved(
+          owner,
+          'GITHUB_LIST_REPOSITORIES',
+          prepared,
+          undefined,
+          undefined,
+          undefined,
+          async () => {
+            throw Object.assign(new Error('Synthetic retry blocked before dispatch.'), {
+              status: 429,
+            });
+          },
+        ),
+        (error: Error & { notRun?: boolean; upstreamStatus?: number }) => {
+          assert.match(error.message, /Synthetic retry blocked before dispatch/);
+          assert.equal(error.notRun, true);
+          assert.equal(error.upstreamStatus, 429);
+          return true;
+        },
+      );
+      assert.equal(f.executed.length, beforeExecutions);
+      assert.equal(captured.filter((event) => event.event === 'service_used').length, beforeEvents);
+    });
     const execute = f.session.execute;
     for (const status of [400, 429, 503]) {
       f.session.execute = async () => {

@@ -172,6 +172,13 @@ async function cardMap(
 
 const running = new Map<string, AbortController>();
 const runningFences = new Map<string, { fenceToken: number; markLeaseLost: () => void }>();
+const streamedTurns = new Set<string>();
+export function turnStreamedReply(turnId: string): boolean {
+  return streamedTurns.has(turnId);
+}
+export function runningTurnFence(turnId: string): number | undefined {
+  return runningFences.get(turnId)?.fenceToken;
+}
 const inflight = new Set<Promise<void>>();
 let stopping = false;
 let nextStop = new AbortController();
@@ -3138,7 +3145,8 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         });
       },
       delta: (text, streamId, done) => {
-        if (!signal.aborted && !turn.background && turn.channel === 'web')
+        if (!signal.aborted && !turn.background && turn.channel === 'web') {
+          if (text) streamedTurns.add(turnId);
           delta({
             ownerId,
             channel: turn.channel,
@@ -3149,6 +3157,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
             streamId,
             done,
           });
+        }
       },
       reactToMessage:
         reactToMessage &&
@@ -3825,6 +3834,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       });
     running.delete(turnId);
     runningFences.delete(turnId);
+    streamedTurns.delete(turnId);
   }
 }
 

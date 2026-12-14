@@ -311,7 +311,8 @@ export async function turnStartedSideEffect(turnId: string) {
         `SELECT
            EXISTS (SELECT 1 FROM turns WHERE id=$1 AND owner_id=$2 AND outside_action_at IS NOT NULL)
            OR EXISTS (SELECT 1 FROM approvals WHERE owner_id=$2 AND (turn_id=$1 OR execution_turn_id=$1)
-             AND status IN ('confirmed','executing','uncertain','completed'))
+             AND status IN ('pending','confirmed','executing','uncertain','completed','declined','expired'))
+           OR EXISTS (SELECT 1 FROM tasks WHERE owner_id=$2 AND turn_id=$1)
            OR EXISTS (SELECT 1 FROM messages WHERE owner_id=$2 AND turn_id=$1 AND role='assistant')
            AS started`,
         [turnId, ownerId],
