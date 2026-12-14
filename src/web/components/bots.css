@@ -1415,11 +1415,6 @@ button.panel-row-head {
   pointer-events: none;
 }
 
-.clay-dialog-name-hint {
-  color: var(--muted-foreground);
-  font-size: 12.5px;
-}
-
 .clay-dialog-name-input {
   width: 100%;
   height: 48px;
@@ -1472,6 +1467,11 @@ button.panel-row-head {
   border: 0;
 }
 
+.clay-group-hint {
+  margin-top: -4px;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+}
 .clay-group-label {
   padding: 0;
   margin-bottom: 2px;
@@ -2132,6 +2132,7 @@ button.work-empty {
   z-index: 1;
 }
 .meet-nods-parade {
+  min-height: 115px;
   padding-top: 40px;
   overflow: hidden;
   mask-image: linear-gradient(90deg, transparent 0, #000 18%, #000 82%, transparent 100%);
@@ -2148,9 +2149,8 @@ button.work-empty {
   align-items: center;
   width: 96px;
 }
-.meet-nods-walker img {
-  width: 76px;
-  height: 76px;
+.meet-nods-walker > span {
+  display: flex;
   animation: meet-nods-hop 0.9s ease-in-out infinite alternate;
 }
 .meet-nods-walker i {
@@ -2173,7 +2173,7 @@ button.work-empty {
 }
 @media (prefers-reduced-motion: reduce) {
   .meet-nods-parade > div,
-  .meet-nods-walker img {
+  .meet-nods-walker > span {
     animation: none;
   }
 }
@@ -2230,11 +2230,9 @@ button.work-empty {
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  background: var(--accent-soft);
-  color: var(--accent);
+  width: 20px;
+  height: 22px;
+  color: var(--foreground);
 }
 .meet-nods-features b {
   font-weight: 500;
@@ -2255,7 +2253,6 @@ button.work-empty {
   padding: 14px 32px;
   border-radius: var(--radius-full);
   font-size: 16px;
-  box-shadow: 0 6px 16px color-mix(in srgb, var(--brand-pink) 35%, transparent);
 }
 .meet-nods-actions .button-ghost {
   color: var(--muted-foreground);

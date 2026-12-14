@@ -1,31 +1,10 @@
-// Public entry point. One call, one avatar:
-//
-//   const avatar = createAvatar(element, {
-//     character: 'blob',
-//     color: 'pink',
-//     head: 'none', face: 'none', body: 'none',
-//     state: 'idle',          // see STATES
-//   });
-//   avatar.set({ state: 'thinking' });
-//   avatar.set(otherAgent, { instant: true }); // swap to a different agent: no morph, no pop
-//   avatar.poke();
-//   avatar.destroy();
-//
-//   avatar.pause(); // settle into the still pose of its state and hold it
-//   avatar.play();
-//
-// Options: { animated: false } draws one still frame, { paused: true } starts
-// an animated avatar at rest, { ground: true } adds a contact shadow,
-// { ghost: true } fades the character so what it wears stands out.
-//
-// Avatars are drawn with WebGL. Without it nothing is drawn: clayAvailable() says which.
+import { Rig, STATES, restPose, ticker } from './rig.js';
+import { CHARACTERS, NOD_CHARACTER } from './catalog.js';
 
-import { Rig, STATES, THINKING_VARIANTS, restPose, ticker } from './rig.js';
-import { CHARACTERS, STYLES, styleOf, HEAD, FACE, BODY } from './catalog.js';
+export { STATES, NOD_CHARACTER };
+export { FINISHES, finish, setFinish, onFinish } from './finish.js';
 
-export { STATES, THINKING_VARIANTS, STYLES, styleOf };
-
-const FAILED_KEY = 'nod.clay.failed.57991';
+const FAILED_KEY = 'nod.paper.failed.1';
 const FAILED_FOR = 7 * 86_400_000;
 const listeners = new Set();
 let clay;
@@ -54,7 +33,7 @@ async function loadClay() {
   try {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = 720;
-    context = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false });
+    context = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: true, depth: true });
   } catch {}
   if (!context) return notify(true);
   try {
@@ -79,19 +58,11 @@ export function subscribeClayAvailability(listener) {
 
 const labels = (obj) => Object.entries(obj).map(([id, label]) => ({ id, label }));
 
-// What people can change, in panel order.
-export const OPTIONS = [
-  { key: 'character', label: 'Character', items: labels(CHARACTERS) },
-  { key: 'head', label: 'Head', items: labels(HEAD) },
-  { key: 'face', label: 'Face', items: labels(FACE) },
-  { key: 'body', label: 'Body', items: labels(BODY) },
-];
+export const CHARACTER_OPTIONS = labels(CHARACTERS);
 
-// How long a paused avatar keeps drawing while it comes to rest, in seconds.
 const SETTLE = 0.9;
 
-// Stands in for the renderer when WebGL is unavailable.
-const BLANK = { update() {}, render() {}, destroy() {} };
+const BLANK = { update() {}, render() {}, moving: () => false, destroy() {} };
 
 const MOMENT = 1.6;
 const MOMENT_GAP = 14000;
@@ -141,7 +112,7 @@ export function createAvatar(host, config, opts = {}) {
   const rig = new Rig();
   rig.setState(cfg.state || 'idle');
 
-  const renderer = clayAvailable() ? clay.createClay(host, cfg, { ...opts, animated }) : BLANK;
+  const renderer = clay?.createClay(host, cfg, { ...opts, animated, arrive: opts.arrive && !ticker.reduced }) ?? BLANK;
 
   let playing = animated;
   let settling = 0;
@@ -152,7 +123,7 @@ export function createAvatar(host, config, opts = {}) {
   let lastMoment = performance.now() - Math.random() * MOMENT_GAP;
 
   const syncTicker = () => {
-    if (visible && (playing || awake > 0 || hovered || settling > 0)) ticker.add(api);
+    if (visible && (playing || awake > 0 || hovered || settling > 0 || renderer.moving())) ticker.add(api);
     else ticker.remove(api);
   };
 
@@ -195,6 +166,7 @@ export function createAvatar(host, config, opts = {}) {
   const onMove = (event) => {
     if (!hovered) return;
     const box = host.getBoundingClientRect();
+    if (!box.width || !box.height) return;
     const x = (event.clientX - box.left) / box.width - 0.5;
     const y = (event.clientY - box.top) / box.height - 0.5;
     rig.look = [Math.max(-0.7, Math.min(0.7, x * 1.4)), Math.max(-0.3, Math.min(0.3, y * 0.6))];
