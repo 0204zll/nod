@@ -847,11 +847,18 @@ function samePose(a, b) {
 }
 
 export function createClay(host, cfg, opts = {}) {
+  if (!clayAvailable()) return;
   const canvas = document.createElement('canvas');
+  let ctx;
+  try {
+    ctx = canvas.getContext('2d');
+  } catch (err) {
+    console.error('Could not get a 2D context for the avatar.', err);
+  }
+  if (!ctx) return fail(false);
   canvas.className = 'avatar-canvas';
   canvas.setAttribute('aria-hidden', 'true');
   host.append(canvas);
-  const ctx = canvas.getContext('2d');
   const still = opts.animated === false;
   let now = named(cfg.character);
   let was = null;

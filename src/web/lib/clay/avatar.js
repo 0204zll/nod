@@ -112,7 +112,7 @@ export function createAvatar(host, config, opts = {}) {
   const rig = new Rig();
   rig.setState(cfg.state || 'idle');
 
-  const renderer = clayAvailable() ? clay.createClay(host, cfg, { ...opts, animated, arrive: opts.arrive && !ticker.reduced }) : BLANK;
+  const renderer = clay?.createClay(host, cfg, { ...opts, animated, arrive: opts.arrive && !ticker.reduced }) ?? BLANK;
 
   let playing = animated;
   let settling = 0;
