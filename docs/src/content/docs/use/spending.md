@@ -33,7 +33,7 @@ To review or change [standing instructions](/trust/approvals/#standing-instructi
 
 Chat messages don't include cost or action receipts. Review spending and app actions in **Usage**. On **Scheduled**, an enabled recurring schedule shows its projected cost a month and a run once there's priced usage to base it on, and its details show its runs and their recorded costs. A new schedule's projection uses your other schedules' recent runs, your recent tasks, your recent requests, or the request that set it up, until it has finished runs of its own. The cost a run is the median of the runs it uses, so one unusual run does not move it much. The cost a month is the cost a run times the number of runs in 30 days. When Nod creates a recurring schedule or changes its timing, its reply states both. Plan usage and unpriced runs have no recorded cost amount. If you switch a schedule from a ChatGPT plan to a priced API model, its forecast uses recorded tokens. A run with an unknown supporting charge, such as a review, cannot be used for the forecast.
 
-With an API model selected, select this month's total to see a chart and a forecast, such as "On track for $12.40". It also says how much was background work: source checks, schedules and tasks Nod started, plus work that runs outside any of them, such as email checks, memory upkeep, writing style and task and schedule ideas. Point to or select a day on the chart to see that day’s spend and the total so far. You can also focus the chart and use the arrow keys. Every app action is recorded, reads included.
+With an API model selected, select this month's total to see a chart and a forecast, such as "On track for $12.40". It also says how much was background work: source checks, schedules and tasks Nod started, plus work that runs outside any of them, such as email checks, memory upkeep, writing style and task, schedule and new-bot ideas. Point to or select a day on the chart to see that day’s spend and the total so far. You can also focus the chart and use the arrow keys. Every app action is recorded, reads included.
 
 Model and schedule forecasts reuse the cost of the main model requests when the model and its recorded rates match the current choice. If the rates changed or were never saved, Nod prices those recorded tokens at the current rates, including long-context tiers. Supporting model work, such as reviews or memory updates, contributes its recorded charge or API-price estimate. A model whose catalog lists zero token rates can still have supporting costs.
 
@@ -108,7 +108,9 @@ A confirmed free model reserves $0. For an OpenAI-compatible server, Nod checks 
 
 An unknown price blocks preparation. **Settings → Notifications** names the model that needs a price. Choose a priced or confirmed free model in **Settings → Models** to resume. Automatic preparation cannot generate speech. Request audio in chat.
 
-Conservative bounds can pause preparation before its recorded spending reaches the allowance. Preparation can continue next month, or after you raise the allowance. Your normal monthly limit and task check-ins still apply.
+The reservation counts the request's output limit. Observer requests set an output limit of 16,000 tokens, so they hold less of the allowance. Models that count thinking separately add their thinking budget to that limit, and the reservation includes it.
+
+Conservative bounds can pause preparation before its recorded spending reaches the allowance. When an observer request does not fit, new observer runs wait until a request of that size fits. That happens next month, or after you raise the allowance. Background email checks keep running until the allowance itself is used up. Your normal monthly limit and task check-ins still apply.
 
 ## Task check-ins
 

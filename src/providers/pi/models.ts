@@ -50,6 +50,7 @@ import { signInPage } from '../../shared/sign-in-page.ts';
 import type { PiModelCall, ModelRequestFacts } from './traces.ts';
 import {
   ModelRequestError,
+  PreparationLimitError,
   type AgentSessionOptions,
   type ModelFailure,
 } from '../../ports/agent.ts';
@@ -85,6 +86,21 @@ const reconnectClaude = `Reconnect your Claude plan in ${appPages['/settings/mod
 export const localModelSilenceMs = 30 * 60_000;
 export const modelFirstEventMs = 90_000;
 export const modelStreamSilenceMs = 10 * 60_000;
+
+function requestedOutput(payload: unknown, maximum: number) {
+  const body = (payload ?? {}) as Record<string, any>;
+  return (
+    [
+      body.max_tokens,
+      body.max_completion_tokens,
+      body.max_output_tokens,
+      body.maxTokens,
+      body.inferenceConfig?.maxTokens,
+      body.config?.maxOutputTokens,
+      body.generationConfig?.maxOutputTokens,
+    ].find((value) => Number.isSafeInteger(value) && value > 0) ?? maximum
+  );
+}
 
 function supportedModel(model: Model<Api>): Model<Api> {
   if (model.provider === 'groq' && model.id.startsWith('qwen/'))
@@ -1434,25 +1450,23 @@ export async function createPiModelRuntime(
     ...(access.textModel ? [access.textModel.definition] : []),
   ];
   runtime.registerProvider(provider, {
-    models: definitions.map(
-      ({ spec }) => {
-        const model = supportedModel(spec as unknown as Model<Api>);
-        const shaped = claudeCli
-          ? {
-              ...model,
-              compat: {
-                ...model.compat,
-                supportsMessageThreads: false,
-                supportsMidConvoSystemMessages: false,
-                supportsMidConvoToolChanges: false,
-                supportsMidConvoEffort: false,
-                supportsStrictTools: false,
-              },
-            }
-          : model;
-        return modelContext(shaped, limits).model;
-      },
-    ) as unknown as ProviderModelConfig[],
+    models: definitions.map(({ spec }) => {
+      const model = supportedModel(spec as unknown as Model<Api>);
+      const shaped = claudeCli
+        ? {
+            ...model,
+            compat: {
+              ...model.compat,
+              supportsMessageThreads: false,
+              supportsMidConvoSystemMessages: false,
+              supportsMidConvoToolChanges: false,
+              supportsMidConvoEffort: false,
+              supportsStrictTools: false,
+            },
+          }
+        : model;
+      return modelContext(shaped, limits).model;
+    }) as unknown as ProviderModelConfig[],
   });
   await runtime.refresh({ allowNetwork: false });
   const textModel = access.textModel
@@ -1675,22 +1689,28 @@ export async function createPiModelRuntime(
         const prepared = audio?.active
           ? await audio.payload(body, options?.signal ?? AbortSignal.timeout(120000))
           : body;
-        settleBudget = await access.reserve?.(() => {
-          const prices = target.cost;
-          const free = definitions.some(
-            (definition) =>
-              definition.free &&
-              definition.choice.id === target.id &&
-              definition.spec.provider === target.provider &&
-              definition.spec.baseUrl === target.baseUrl,
-          );
-          return boundedPrice(prices, free)
-            ? (Buffer.byteLength(JSON.stringify(prepared)) *
-                Math.max(prices.input * 2, prices.cacheWrite, prices.cacheRead) +
-                output * prices.output) /
-                1_000_000
-            : null;
-        });
+        try {
+          settleBudget = await access.reserve?.(() => {
+            const prices = target.cost;
+            const free = definitions.some(
+              (definition) =>
+                definition.free &&
+                definition.choice.id === target.id &&
+                definition.spec.provider === target.provider &&
+                definition.spec.baseUrl === target.baseUrl,
+            );
+            return boundedPrice(prices, free)
+              ? (Buffer.byteLength(JSON.stringify(prepared)) *
+                  Math.max(prices.input * 2, prices.cacheWrite, prices.cacheRead) +
+                  requestedOutput(prepared, output) * prices.output) /
+                  1_000_000
+              : null;
+          });
+        } catch (error) {
+          if (error instanceof PreparationLimitError)
+            requestFailure = { kind: 'preparation_limit' };
+          throw error;
+        }
         phase = 'payload';
         if (!claudeTransport) armSilence(false);
         return prepared;
