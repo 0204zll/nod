@@ -1,7 +1,7 @@
 import { lazy, Suspense, useState, useEffect, useRef, type ReactNode } from 'react';
 import type { Task } from '../../shared/contracts';
 import { botInstructionsLimit, botNameLimit } from '../../shared/bot-profile';
-import { defaultNodClayAvatar, parseClayAvatar } from '../../shared/clay-avatar';
+import { defaultBotClayAvatar, parseClayAvatar } from '../../shared/clay-avatar';
 import { api, errorMessage } from '../lib/api';
 import { botsChanged, toast, type Bot } from '../lib/bots';
 import { useClayAvailable } from '../lib/clay-avatar';
@@ -87,7 +87,7 @@ export function EditBotDialog({ bot, onClose }: { bot: Bot; onClose(): void }) {
         mode="edit"
         initialName={name}
         avatar={avatar}
-        fallbackAvatar={parseClayAvatar(avatar) ?? defaultNodClayAvatar}
+        fallbackAvatar={parseClayAvatar(avatar) ?? defaultBotClayAvatar}
         busy={busy}
         error={error}
         onClearError={() => setError('')}
@@ -330,7 +330,7 @@ function AvatarField({
       setMenuOpen(true);
     }
   }, [available, clayOpen, bot]);
-  const fallback = parseClayAvatar(avatar) ?? defaultNodClayAvatar;
+  const fallback = parseClayAvatar(avatar) ?? defaultBotClayAvatar;
   return (
     <span className="avatar-wrap" ref={root}>
       <button
@@ -445,7 +445,7 @@ export function CreateBotDialog({
     }
   }
   if (available) {
-    const fallback = parseClayAvatar(clayAvatar) ?? defaultNodClayAvatar;
+    const fallback = parseClayAvatar(clayAvatar) ?? defaultBotClayAvatar;
     return (
       <ClayAvatarDialog
         open={open}
