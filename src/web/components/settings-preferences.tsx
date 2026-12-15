@@ -4,7 +4,7 @@ import type { ModelsResponse } from '../../shared/models';
 import type { HourCycle } from '../../shared/contracts';
 import type { AccountControls } from './account-menu';
 import type { useDesktopSettings } from './desktop-settings';
-import { Check, Minus, Monitor, Moon, Plus, Sun } from './icons';
+import { Minus, Monitor, Moon, Plus, Sun } from './icons';
 import { Switch } from './check-controls';
 import { Button, Loading, Notice, Toggle, ToggleGroup } from './ui';
 import { SearchPicker } from './search-picker';
@@ -50,28 +50,6 @@ const regionLabels = {
   empty: 'No regions found.',
 };
 const fontSizeSteps = [0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
-
-function ThemePreview({ theme }: { theme: AccountTheme }) {
-  return (
-    <span className={`account-theme-sample ${theme}`} aria-hidden="true">
-      {(theme === 'system' ? ['light', 'dark'] : [theme]).map((appearance) => (
-        <span className={`account-theme-scene ${appearance}`} key={appearance}>
-          <i>
-            <em />
-            <em />
-            <em />
-          </i>
-          <span>
-            <b />
-            <b />
-            <b />
-            <em />
-          </span>
-        </span>
-      ))}
-    </span>
-  );
-}
 
 function FontSizeControls() {
   const id = useId();
@@ -256,42 +234,36 @@ export function GeneralPreferences({
       <section className="account-region" aria-labelledby={`${id}-appearance`}>
         <h3 id={`${id}-appearance`}>Appearance</h3>
         <SettingRow
-          className="setting-row-stacked"
           label="Theme"
+          labelId={`${id}-theme`}
           description="Use light or dark colors, or follow your system setting."
-        />
-        <ToggleGroup
-          className="account-theme-previews"
-          aria-label="Theme"
-          value={theme ? [theme] : ([] as AccountTheme[])}
-          disabled={themeBusy}
-          onValueChange={([value]) => {
-            if (!value) return;
-            setError('');
-            void (desktop ? native.save({ theme: value }) : account.onTheme(value)).catch(
-              (cause) => {
-                if (active.current) setError(errorMessage(cause));
-              },
-            );
-          }}
         >
-          {(['system', 'light', 'dark'] as AccountTheme[]).map((value) => {
-            const Icon = value === 'system' ? Monitor : value === 'light' ? Sun : Moon;
-            const label = value[0].toUpperCase() + value.slice(1);
-            return (
-              <Toggle key={value} value={value} aria-label={`${label} theme`}>
-                <ThemePreview theme={value} />
-                <span className="account-theme-label">
-                  <Icon size={18} aria-hidden="true" />
-                  {label}
-                  <span className="account-theme-check">
-                    {theme === value && <Check size={14} aria-hidden="true" />}
-                  </span>
-                </span>
-              </Toggle>
-            );
-          })}
-        </ToggleGroup>
+          <ToggleGroup
+            className="settings-segmented"
+            aria-labelledby={`${id}-theme`}
+            value={theme ? [theme] : ([] as AccountTheme[])}
+            disabled={themeBusy}
+            onValueChange={([value]) => {
+              if (!value) return;
+              setError('');
+              void (desktop ? native.save({ theme: value }) : account.onTheme(value)).catch(
+                (cause) => {
+                  if (active.current) setError(errorMessage(cause));
+                },
+              );
+            }}
+          >
+            {(['light', 'dark', 'system'] as AccountTheme[]).map((value) => {
+              const Icon = value === 'system' ? Monitor : value === 'light' ? Sun : Moon;
+              return (
+                <Toggle key={value} value={value} render={<Button size="sm" variant="ghost" />}>
+                  <Icon size={14} aria-hidden="true" />
+                  {value[0].toUpperCase() + value.slice(1)}
+                </Toggle>
+              );
+            })}
+          </ToggleGroup>
+        </SettingRow>
         {desktop && desktopZoomAvailable() && <FontSizeControls />}
       </section>
       <section className="account-region" aria-labelledby={`${id}-date`}>
@@ -593,31 +565,33 @@ export function QuietHours() {
             onCheckedChange={(quietHoursEnabled) => setDraft({ ...draft, quietHoursEnabled })}
           />
         </SettingRow>
-        <div
-          className="account-quiet-times"
-          data-cycle={usesTwelveHourClock(format) ? 'h12' : 'h23'}
-        >
-          <TimePicker
-            id={`${id}-start`}
-            label="From"
-            format={format}
-            value={draft.quietStart}
-            savedValue={data.quietStart}
-            changed={draft.quietStart !== data.quietStart}
-            disabled={busy || !draft.quietHoursEnabled}
-            onChange={(quietStart) => setDraft({ ...draft, quietStart })}
-          />
-          <TimePicker
-            id={`${id}-end`}
-            label="Until"
-            format={format}
-            value={draft.quietEnd}
-            savedValue={data.quietEnd}
-            changed={draft.quietEnd !== data.quietEnd}
-            disabled={busy || !draft.quietHoursEnabled}
-            onChange={(quietEnd) => setDraft({ ...draft, quietEnd })}
-          />
-        </div>
+        {draft.quietHoursEnabled && (
+          <div
+            className="account-quiet-times"
+            data-cycle={usesTwelveHourClock(format) ? 'h12' : 'h23'}
+          >
+            <TimePicker
+              id={`${id}-start`}
+              label="From"
+              format={format}
+              value={draft.quietStart}
+              savedValue={data.quietStart}
+              changed={draft.quietStart !== data.quietStart}
+              disabled={busy}
+              onChange={(quietStart) => setDraft({ ...draft, quietStart })}
+            />
+            <TimePicker
+              id={`${id}-end`}
+              label="Until"
+              format={format}
+              value={draft.quietEnd}
+              savedValue={data.quietEnd}
+              changed={draft.quietEnd !== data.quietEnd}
+              disabled={busy}
+              onChange={(quietEnd) => setDraft({ ...draft, quietEnd })}
+            />
+          </div>
+        )}
         {error && <Notice>{error}</Notice>}
       </section>
     </>
