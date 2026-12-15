@@ -355,11 +355,15 @@
   font-size: 26px;
 }
 .av-nod {
-  background: var(--surface);
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
 }
 .av-nod > .brand-glyph {
-  width: 62%;
-  height: 62%;
+  width: 100%;
+  height: 100%;
 }
 .av-changed {
   animation: bot-avatar-in 280ms var(--ease-enter);
@@ -1184,25 +1188,6 @@ button.panel-row-head {
 .av-xl {
   width: 136px;
   height: 136px;
-}
-
-.clay-avatar {
-  position: relative;
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  overflow: visible;
-}
-
-.clay-avatar .avatar-canvas {
-  display: block;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
-
-.clay-avatar-pokeable {
-  cursor: pointer;
 }
 
 .avatar-button {
