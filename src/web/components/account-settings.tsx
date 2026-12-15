@@ -5,6 +5,7 @@ import type { AccountControls, AccountTab } from './account-menu';
 import { Switch } from './check-controls';
 import { Button, Dialog, DialogContent, DialogDescription, DialogTitle, Notice } from './ui';
 import { DataSharing } from './data-sharing';
+import { SettingRow } from './setting-row';
 import { LocalFilesSettings } from './local-files-settings';
 import { ComputerUseSettings } from './computer-use-settings';
 import { ModelSettings } from './models';
@@ -41,7 +42,7 @@ export function AccountSettings({
   initialTab: AccountTab;
   openRequest: number;
   onOpenChange(open: boolean): void;
-  onSection(tab: AccountTab, trigger: HTMLElement): void;
+  onSection(tab: AccountTab, trigger?: HTMLElement): void;
   onReplayOnboarding?(): void;
   onOpenSource?(messageId: string, botId?: string): void;
 }) {
@@ -51,7 +52,7 @@ export function AccountSettings({
   const { drafts, register } = useSettingsDrafts();
   const selected =
     settingsSections.find((section) => section.label === initialTab) ?? settingsSections[0];
-  const [section, setSection] = useState<string>(selected.id);
+  const section = selected.id;
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [review, setReview] = useState(false);
@@ -60,12 +61,6 @@ export function AccountSettings({
   const [removing, setRemoving] = useState(false);
   const [skillImport, setSkillImport] = useState(0);
   const content = useRef<HTMLDivElement | null>(null);
-  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
-  const scrollerRef = useCallback((node: HTMLDivElement | null) => {
-    content.current = node;
-    setScroller(node);
-  }, []);
-  const jumped = useRef<{ target: string; top: number } | null>(null);
   const reviewTitle = useRef<HTMLHeadingElement>(null);
   const exitAction = useRef<(() => void) | null>(null);
   const memorySourceView = useRef<{ ownerId: string; view: MemoryNavigationState } | null>(null);
@@ -133,31 +128,6 @@ export function AccountSettings({
     window.addEventListener('beforeunload', unload);
     return () => window.removeEventListener('beforeunload', unload);
   }, [open]);
-  function jump(target: string, smooth = false, focus = true) {
-    const scroller = content.current;
-    const heading = document.getElementById(`${id}-${target}`);
-    if (!scroller || !heading) return;
-    const top = Math.max(
-      0,
-      Math.min(
-        heading.getBoundingClientRect().top -
-          scroller.getBoundingClientRect().top +
-          scroller.scrollTop -
-          32,
-        scroller.scrollHeight - scroller.clientHeight,
-      ),
-    );
-    jumped.current = { target, top };
-    scroller.scrollTo({
-      top,
-      behavior:
-        smooth && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
-          ? 'smooth'
-          : 'instant',
-    });
-    setSection(target);
-    if (focus) heading.focus({ preventScroll: true });
-  }
   useLayoutEffect(() => {
     if (!open) {
       setReview(false);
@@ -166,53 +136,21 @@ export function AccountSettings({
     }
     setError('');
     memorySourceView.current = null;
-    const frame = requestAnimationFrame(() => jump(selected.id));
+    const frame = requestAnimationFrame(() => {
+      content.current?.scrollTo({ top: 0 });
+      document.getElementById(`${id}-${selected.id}`)?.focus({ preventScroll: true });
+    });
     return () => cancelAnimationFrame(frame);
-  }, [open, selected.id, openRequest, scroller]);
-  useEffect(() => {
-    if (!open || !scroller) return;
-    const release = () => {
-      jumped.current = null;
-    };
-    const resized =
-      typeof ResizeObserver === 'undefined'
-        ? undefined
-        : new ResizeObserver(() => {
-            if (jumped.current) jump(jumped.current.target, false, false);
-          });
-    for (const child of scroller.children) resized?.observe(child);
-    const settings = scroller.closest('.account-settings') ?? scroller;
-    const events = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
-    for (const name of events)
-      settings.addEventListener(name, release, { passive: true, capture: true });
-    return () => {
-      resized?.disconnect();
-      for (const name of events) settings.removeEventListener(name, release, { capture: true });
-    };
-  }, [open, scroller]);
+  }, [open, selected.id, openRequest]);
   useEffect(() => {
     if (!open) return;
     const key = `${openRequest}:${section}`;
     if (recorded.current === key) return;
-    if (!recorded.current?.startsWith(`${openRequest}:`) && section !== selected.id) return;
     recorded.current = key;
     captureAnalytics('settings_viewed', {
       tab: section as AnalyticsProperties<'settings_viewed'>['tab'],
     });
-  }, [open, openRequest, section, selected.id]);
-  function trackScroll() {
-    const scroller = content.current;
-    if (!scroller) return;
-    if (jumped.current && Math.abs(scroller.scrollTop - jumped.current.top) < 2)
-      return setSection(jumped.current.target);
-    const top = scroller.getBoundingClientRect().top;
-    const reached = settingsSections.filter((candidate) => {
-      const heading = document.getElementById(`${id}-${candidate.id}`);
-      return heading && heading.getBoundingClientRect().top <= top + 108;
-    });
-    const atEnd = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 4;
-    setSection(atEnd ? 'privacy' : (reached.at(-1)?.id ?? 'general'));
-  }
+  }, [open, openRequest, section]);
   async function saveAll(leave: boolean) {
     if (current.current.busy) return;
     const pending = current.current.drafts.filter((draft) => draft.changes.length);
@@ -294,7 +232,7 @@ export function AccountSettings({
             }}
           />
           <div className="settings-main">
-            <div className="settings-scroll" ref={scrollerRef} onScroll={trackScroll}>
+            <div className="settings-scroll" ref={content}>
               <div className="account-settings-body">
                 {native.error && (
                   <Notice>
@@ -306,15 +244,18 @@ export function AccountSettings({
                     )}
                   </Notice>
                 )}
-                <section className="settings-category" aria-labelledby={`${id}-general`}>
+                <section
+                  className="settings-category"
+                  aria-labelledby={`${id}-general`}
+                  hidden={section !== 'general'}
+                >
                   <h2 id={`${id}-general`} tabIndex={-1}>
                     General
                   </h2>
                   <GeneralPreferences account={account} native={native} desktop={desktop} />
                   {onReplayOnboarding && (
                     <section className="account-region">
-                      <div className="account-preference-row">
-                        <span>Onboarding</span>
+                      <SettingRow label="Onboarding">
                         <Button
                           variant="secondary"
                           size="sm"
@@ -322,18 +263,24 @@ export function AccountSettings({
                         >
                           Replay onboarding
                         </Button>
-                      </div>
+                      </SettingRow>
                     </section>
                   )}
                 </section>
-                <section className="settings-category" aria-labelledby={`${id}-notifications`}>
+                <section
+                  className="settings-category"
+                  aria-labelledby={`${id}-notifications`}
+                  hidden={section !== 'notifications'}
+                >
                   <h2 id={`${id}-notifications`} tabIndex={-1}>
                     Notifications
                   </h2>
                   {desktop ? (
                     <section className="account-region">
-                      <div className="account-preference-row">
-                        <span>Notifications</span>
+                      <SettingRow
+                        label="Notifications"
+                        description="If they don’t appear, check your computer’s notification and Focus settings."
+                      >
                         <Switch
                           checked={native.settings?.notifications ?? false}
                           disabled={native.busy || !native.settings}
@@ -342,9 +289,8 @@ export function AccountSettings({
                             void native.save({ notifications }).catch(() => {})
                           }
                         />
-                      </div>
-                      <div className="account-preference-row">
-                        <span>Play a sound</span>
+                      </SettingRow>
+                      <SettingRow label="Play a sound">
                         <Switch
                           checked={native.settings?.notificationSound ?? false}
                           disabled={
@@ -355,23 +301,28 @@ export function AccountSettings({
                             void native.save({ notificationSound }).catch(() => {})
                           }
                         />
-                      </div>
-                      <p className="field-hint">
-                        If they don’t appear, check your computer’s notification and Focus settings.
-                      </p>
+                      </SettingRow>
                     </section>
                   ) : (
                     <BrowserNotificationSettings ownerId={account.user.id} />
                   )}
                   <QuietHours />
                 </section>
-                <section className="settings-category" aria-labelledby={`${id}-models`}>
+                <section
+                  className="settings-category"
+                  aria-labelledby={`${id}-models`}
+                  hidden={section !== 'models'}
+                >
                   <h2 id={`${id}-models`} tabIndex={-1}>
                     Models
                   </h2>
                   <ModelSettings />
                 </section>
-                <section className="settings-category" aria-labelledby={`${id}-voice`}>
+                <section
+                  className="settings-category"
+                  aria-labelledby={`${id}-voice`}
+                  hidden={section !== 'voice'}
+                >
                   <h2 id={`${id}-voice`} tabIndex={-1}>
                     Voice & audio
                   </h2>
@@ -380,6 +331,7 @@ export function AccountSettings({
                 <section
                   className="settings-category settings-memory"
                   aria-labelledby={`${id}-memory`}
+                  hidden={section !== 'memory'}
                 >
                   <h2 id={`${id}-memory`} tabIndex={-1}>
                     Memory
@@ -393,7 +345,7 @@ export function AccountSettings({
                         : undefined
                     }
                     onOpenSkills={() => {
-                      jump('skills', true);
+                      onSection('Skills');
                       setSkillImport((count) => count + 1);
                     }}
                   />
@@ -401,6 +353,7 @@ export function AccountSettings({
                 <section
                   className="settings-category settings-memory"
                   aria-labelledby={`${id}-skills`}
+                  hidden={section !== 'skills'}
                 >
                   <h2 id={`${id}-skills`} tabIndex={-1}>
                     Skills
@@ -411,7 +364,11 @@ export function AccountSettings({
                     onDone={() => requestExit(() => onOpenChange(false))}
                   />
                 </section>
-                <section className="settings-category" aria-labelledby={`${id}-computer`}>
+                <section
+                  className="settings-category"
+                  aria-labelledby={`${id}-computer`}
+                  hidden={section !== 'computer'}
+                >
                   <h2 id={`${id}-computer`} tabIndex={-1}>
                     Computer use
                   </h2>
@@ -420,6 +377,7 @@ export function AccountSettings({
                 <section
                   className="settings-category settings-privacy"
                   aria-labelledby={`${id}-privacy`}
+                  hidden={section !== 'privacy'}
                 >
                   <h2 id={`${id}-privacy`} tabIndex={-1}>
                     Privacy & data
@@ -430,8 +388,10 @@ export function AccountSettings({
                     traces={account.traces}
                   />
                   <section className="account-region">
-                    <div className="account-preference-row">
-                      <span>Share usage data</span>
+                    <SettingRow
+                      label="Share usage data"
+                      description="Share how you use Nod, including your onboarding answers and your email if you gave it, without your messages or screen recordings."
+                    >
                       <Switch
                         checked={account.usageData}
                         disabled={account.saving}
@@ -443,16 +403,14 @@ export function AccountSettings({
                           });
                         }}
                       />
-                    </div>
-                    <p className="field-hint">
-                      Share how you use Nod, including your onboarding answers and your email if you
-                      gave it, without your messages or screen recordings.
-                    </p>
+                    </SettingRow>
                   </section>
                   {account.traces !== undefined && (
                     <section className="account-region">
-                      <div className="account-preference-row">
-                        <span>Share conversation traces</span>
+                      <SettingRow
+                        label="Share conversation traces"
+                        description="Help improve replies. Kept for 14 days. Never used to train AI models."
+                      >
                         <Switch
                           checked={account.traces}
                           disabled={account.saving}
@@ -464,16 +422,16 @@ export function AccountSettings({
                             });
                           }}
                         />
-                      </div>
-                      <p className="field-hint">Help improve replies.</p>
-                      <p className="field-hint">Kept for 14 days. Never used to train AI models.</p>
+                      </SettingRow>
                     </section>
                   )}
                   <LocalFilesSettings />
                   {desktopRuntimeAvailable() && (
                     <section className="account-region">
-                      <div className="account-preference-row">
-                        <span>Remove all data</span>
+                      <SettingRow
+                        label="Remove all data"
+                        description="Erase the data on this computer and start setup again."
+                      >
                         <Button
                           variant="destructive"
                           disabled={busy}
@@ -493,10 +451,7 @@ export function AccountSettings({
                         >
                           Remove all data
                         </Button>
-                      </div>
-                      <p className="field-hint">
-                        Erase the data on this computer and start setup again.
-                      </p>
+                      </SettingRow>
                     </section>
                   )}
                   {privacyError && <Notice>{privacyError}</Notice>}

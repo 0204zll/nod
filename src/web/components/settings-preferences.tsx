@@ -11,6 +11,7 @@ import { SearchPicker } from './search-picker';
 import { TimeZonePicker } from './time-zone-picker';
 import { TimePicker } from './time-picker';
 import { useSettingsDraft } from './settings-drafts';
+import { SettingRow } from './setting-row';
 import { usePageData } from '../hooks/use-page-data';
 import { errorMessage } from '../lib/api';
 import {
@@ -141,8 +142,7 @@ function FontSizeControls() {
     percent === null ? undefined : fontSizeSteps.find((value) => Math.round(value * 100) > percent);
   return (
     <>
-      <div className="account-preference-row account-font-size">
-        <span id={id}>Font size</span>
+      <SettingRow className="account-font-size" label="Font size" labelId={id}>
         <div className="account-font-size-actions" role="group" aria-labelledby={id}>
           <div className="settings-segmented account-font-size-stepper">
             <Button
@@ -182,7 +182,7 @@ function FontSizeControls() {
             Reset
           </Button>
         </div>
-      </div>
+      </SettingRow>
       {error && <Notice>{error}</Notice>}
     </>
   );
@@ -255,6 +255,11 @@ export function GeneralPreferences({
     <>
       <section className="account-region" aria-labelledby={`${id}-appearance`}>
         <h3 id={`${id}-appearance`}>Appearance</h3>
+        <SettingRow
+          className="setting-row-stacked"
+          label="Theme"
+          description="Use light or dark colors, or follow your system setting."
+        />
         <ToggleGroup
           className="account-theme-previews"
           aria-label="Theme"
@@ -305,8 +310,11 @@ export function GeneralPreferences({
         </header>
         {data && format ? (
           <>
-            <div className="account-preference-row">
-              <label id={`${id}-region`}>Region</label>
+            <SettingRow
+              label="Region"
+              labelId={`${id}-region`}
+              description="Date and number formatting."
+            >
               <SearchPicker
                 value={region}
                 options={regionOptions}
@@ -318,10 +326,8 @@ export function GeneralPreferences({
                     void save({ locale: value === 'auto' ? null : regionLocale(value) });
                 }}
               />
-            </div>
-            <p className="field-hint">Date and number formatting.</p>
-            <div className="account-preference-row">
-              <span id={`${id}-clock`}>Clock</span>
+            </SettingRow>
+            <SettingRow label="Clock" labelId={`${id}-clock`}>
               <ToggleGroup
                 className="settings-segmented"
                 aria-labelledby={`${id}-clock`}
@@ -341,9 +347,12 @@ export function GeneralPreferences({
                   </Toggle>
                 ))}
               </ToggleGroup>
-            </div>
-            <div className="account-preference-row">
-              <span id={`${id}-zone`}>Time zone</span>
+            </SettingRow>
+            <SettingRow
+              label="Time zone"
+              labelId={`${id}-zone`}
+              description="Used for schedules and quiet hours."
+            >
               <TimeZonePicker
                 value={format.timeZone}
                 labelledBy={`${id}-zone`}
@@ -352,8 +361,7 @@ export function GeneralPreferences({
                   if (timeZone !== data.timeZone) void save({ timeZone });
                 }}
               />
-            </div>
-            <p className="field-hint">Used for schedules and quiet hours.</p>
+            </SettingRow>
           </>
         ) : loading ? (
           <Loading />
@@ -367,9 +375,12 @@ export function GeneralPreferences({
         )}
       </section>
       {desktop && native.settings && (
-        <section className="account-region">
-          <div className="account-preference-row">
-            <span>Open at login</span>
+        <section className="account-region" aria-labelledby={`${id}-desktop`}>
+          <h3 id={`${id}-desktop`}>Desktop app</h3>
+          <SettingRow
+            label="Open at login"
+            description="Starts Nod in the background when you sign in."
+          >
             <Switch
               checked={native.settings.launchAtLogin}
               disabled={native.busy}
@@ -378,52 +389,54 @@ export function GeneralPreferences({
                 void native.save({ launchAtLogin }).catch(() => {})
               }
             />
-          </div>
-          <p className="field-hint">Starts Nod in the background when you sign in.</p>
+          </SettingRow>
           {desktopRuntimeAvailable() && (
-            <>
-              <div className="account-preference-row">
-                <span>Keep this computer awake when plugged in</span>
-                <Switch
-                  checked={native.settings.keepAwake}
-                  disabled={native.busy}
-                  aria-label="Keep this computer awake when plugged in"
-                  onCheckedChange={(keepAwake) => void native.save({ keepAwake }).catch(() => {})}
-                />
-              </div>
-              <p className="field-hint">
-                Schedules and phone messages keep working. The screen still turns off, and closing
-                the lid still sleeps.
-              </p>
-            </>
+            <SettingRow
+              label="Keep this computer awake when plugged in"
+              description="Schedules and phone messages keep working. The screen still turns off, and closing the lid still sleeps."
+            >
+              <Switch
+                checked={native.settings.keepAwake}
+                disabled={native.busy}
+                aria-label="Keep this computer awake when plugged in"
+                onCheckedChange={(keepAwake) => void native.save({ keepAwake }).catch(() => {})}
+              />
+            </SettingRow>
           )}
         </section>
       )}
-      <section className="account-region account-links" aria-labelledby={`${id}-community`}>
-        <h3 id={`${id}-community`}>Community</h3>
-        <p className="field-hint">
-          Talk with other Nod users on{' '}
-          <a href={communityLinks.discord} target="_blank" rel="noreferrer">
-            Discord
-          </a>{' '}
-          or share ideas in the{' '}
-          <a href={communityLinks.forum} target="_blank" rel="noreferrer">
-            n8n Labs forum
-          </a>
-          .
-        </p>
-      </section>
-      <section className="account-region account-links" aria-labelledby={`${id}-legal`}>
-        <h3 id={`${id}-legal`}>Legal</h3>
-        <p className="field-hint">
-          <a href={legalLinks.terms} target="_blank" rel="noreferrer">
-            Terms of Use
-          </a>
-          {' · '}
-          <a href={legalLinks.privacy} target="_blank" rel="noreferrer">
-            Privacy policy
-          </a>
-        </p>
+      <section className="account-region" aria-labelledby={`${id}-about`}>
+        <h3 id={`${id}-about`}>About</h3>
+        <SettingRow
+          label="Community"
+          description={
+            <>
+              Talk with other Nod users on{' '}
+              <a href={communityLinks.discord} target="_blank" rel="noreferrer">
+                Discord
+              </a>{' '}
+              or share ideas in the{' '}
+              <a href={communityLinks.forum} target="_blank" rel="noreferrer">
+                n8n Labs forum
+              </a>
+              .
+            </>
+          }
+        />
+        <SettingRow
+          label="Legal"
+          description={
+            <>
+              <a href={legalLinks.terms} target="_blank" rel="noreferrer">
+                Terms of Use
+              </a>
+              {' · '}
+              <a href={legalLinks.privacy} target="_blank" rel="noreferrer">
+                Privacy policy
+              </a>
+            </>
+          }
+        />
       </section>
       {error && <Notice>{error}</Notice>}
     </>
@@ -546,20 +559,19 @@ export function QuietHours() {
     );
   return (
     <>
-      <section className="account-region" aria-labelledby={`${id}-preparation`}>
-        <div className="account-preference-row">
-          <span id={`${id}-preparation`}>Automatic preparation</span>
+      <section className="account-region">
+        <SettingRow
+          label="Automatic preparation"
+          labelId={`${id}-preparation`}
+          description="Prepare useful work from app changes. Spends from a $5 monthly allowance by default. Change it in Usage. Turning this off also pauses automatic email checks."
+        >
           <Switch
             checked={!draft.proactivePaused}
             aria-labelledby={`${id}-preparation`}
             disabled={busy}
             onCheckedChange={(enabled) => setDraft({ ...draft, proactivePaused: !enabled })}
           />
-        </div>
-        <p className="field-hint">
-          Prepare useful work from app changes. Spends from a $5 monthly allowance by default.
-          Change it in Usage. Turning this off also pauses automatic email checks.
-        </p>
+        </SettingRow>
         {!draft.proactivePaused && unpriced && (
           <Notice kind="info">
             {unpriced} has no price, so automatic preparation can't stay within its allowance and
@@ -568,19 +580,19 @@ export function QuietHours() {
           </Notice>
         )}
       </section>
-      <section className="account-region account-quiet-hours" aria-labelledby={`${id}-heading`}>
-        <div className="account-preference-row">
-          <span id={`${id}-heading`}>Quiet hours</span>
+      <section className="account-region account-quiet-hours">
+        <SettingRow
+          label="Quiet hours"
+          labelId={`${id}-heading`}
+          description="Pause routine preparation and notifications during these hours."
+        >
           <Switch
             checked={draft.quietHoursEnabled}
             aria-labelledby={`${id}-heading`}
             disabled={busy}
             onCheckedChange={(quietHoursEnabled) => setDraft({ ...draft, quietHoursEnabled })}
           />
-        </div>
-        <p className="field-hint">
-          Pause routine preparation and notifications during these hours.
-        </p>
+        </SettingRow>
         <div
           className="account-quiet-times"
           data-cycle={usesTwelveHourClock(format) ? 'h12' : 'h23'}
