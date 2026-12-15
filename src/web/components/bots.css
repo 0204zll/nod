@@ -1288,25 +1288,6 @@ button.panel-row-head {
   height: 136px;
 }
 
-.clay-avatar {
-  position: relative;
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  overflow: visible;
-}
-
-.clay-avatar .avatar-canvas {
-  display: block;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
-
-.clay-avatar-pokeable {
-  cursor: pointer;
-}
-
 .avatar-button {
   position: relative;
 }

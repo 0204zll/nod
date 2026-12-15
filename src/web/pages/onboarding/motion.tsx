@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState, type HTMLAttributes, type ReactNode } from 'react';
+import { ClayAvatar } from '../../components/clay-avatar';
 import { NodGlyph, prefersReducedMotion } from '../../components/motion';
+import { useClayAvailable } from '../../lib/clay-avatar';
+import { defaultNodClayAvatar } from '../../../shared/clay-avatar';
 import { Button } from '../../components/ui';
 import { clsx as cn } from 'clsx';
 
@@ -94,6 +97,19 @@ function Grow({ open, children }: { open: boolean; children: ReactNode }) {
   );
 }
 
+function NodFace({ thinking }: { thinking: boolean }) {
+  const clay = useClayAvailable();
+  if (!clay) return <NodGlyph mode={thinking ? 'thinking' : 'idle'} />;
+  return (
+    <ClayAvatar
+      config={defaultNodClayAvatar}
+      state={thinking ? 'thinking' : 'idle'}
+      size={32}
+      paused={!thinking}
+    />
+  );
+}
+
 function NodRow({
   thinking = false,
   avatar,
@@ -109,7 +125,7 @@ function NodRow({
     <div className={cn('ob-row', className)}>
       {avatar ?? (
         <span className="ob-avatar">
-          <NodGlyph mode={thinking ? 'thinking' : 'idle'} />
+          <NodFace thinking={thinking} />
         </span>
       )}
       <div className="ob-stack">{children}</div>
