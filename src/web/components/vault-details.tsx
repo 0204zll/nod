@@ -60,7 +60,7 @@ export function VaultDetails({
   visible?: boolean;
   autoFocus?: boolean;
   backLabel: string;
-  onClose(): void;
+  onClose(): boolean | void;
   onSaved(entry: VaultListEntry): void;
   onDeleted(id: string): void;
   children?: React.ReactNode | ((details: VaultEntryDetails) => React.ReactNode);
@@ -441,7 +441,7 @@ export function VaultDetails({
       return;
     }
     hideSecrets();
-    onClose();
+    return onClose();
   }
 
   function startEditing(field = 'label') {

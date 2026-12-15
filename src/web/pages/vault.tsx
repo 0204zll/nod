@@ -141,7 +141,7 @@ export function Vault({ hidden = false }: { hidden?: boolean }) {
   }
 
   function closeDetail() {
-    if (split) return;
+    if (split) return false;
     if (backToUsage) {
       setChosen(false);
       setSelectedId(null);

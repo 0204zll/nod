@@ -427,22 +427,14 @@ export function QuietHours() {
   const active = useRef(true);
   const sequence = useRef(0);
   const latest = useRef<Partial<Record<keyof AccountPreferences, number>>>({});
-  const waiting = useRef(
-    new Map<
-      keyof AccountPreferences,
-      { timer: ReturnType<typeof setTimeout>; next: Partial<AccountPreferences> }
-    >(),
-  );
+  const waiting = useRef(new Map<keyof AccountPreferences, ReturnType<typeof setTimeout>>());
   const id = useId();
   useEffect(() => {
     active.current = true;
     const timers = waiting.current;
     return () => {
       active.current = false;
-      for (const { timer, next } of timers.values()) {
-        clearTimeout(timer);
-        void savePreferences(next).catch(() => {});
-      }
+      for (const timer of timers.values()) clearTimeout(timer);
       timers.clear();
     };
   }, []);
@@ -457,7 +449,9 @@ export function QuietHours() {
   const error = Object.values(errors).find(Boolean) ?? '';
   function finish(keys: Array<keyof AccountPreferences>, request: number, message: string) {
     if (!active.current) return;
-    const current = keys.filter((key) => latest.current[key] === request);
+    const current = keys.filter(
+      (key) => latest.current[key] === request && !waiting.current.has(key),
+    );
     if (!current.length) return;
     setPending((values) =>
       Object.fromEntries(
@@ -490,10 +484,10 @@ export function QuietHours() {
   function change(next: Partial<AccountPreferences>, delay = 0) {
     setPending((current) => ({ ...current, ...next }));
     const keys = Object.keys(next) as Array<keyof AccountPreferences>;
-    for (const key of keys) clearTimeout(waiting.current.get(key)?.timer);
+    for (const key of keys) clearTimeout(waiting.current.get(key));
     if (!delay) return send(next);
     const timer = setTimeout(() => send(next), delay);
-    for (const key of keys) waiting.current.set(key, { timer, next });
+    for (const key of keys) waiting.current.set(key, timer);
   }
   if (!data || !draft || !format)
     return loading ? (

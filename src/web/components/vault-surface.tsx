@@ -68,7 +68,7 @@ export function VaultSurface({
 }: {
   label: string;
   autoFocus?: boolean;
-  onClose(): void;
+  onClose(): boolean | void;
   children: React.ReactNode;
 }) {
   const section = useRef<HTMLElement>(null);
@@ -87,8 +87,7 @@ export function VaultSurface({
           !event.defaultPrevented &&
           event.currentTarget.contains(event.target as Node)
         ) {
-          event.preventDefault();
-          onClose();
+          if (onClose() !== false) event.preventDefault();
         }
       }}
     >
