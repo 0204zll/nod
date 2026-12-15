@@ -19,7 +19,8 @@ import {
   desktopSettingsAvailable,
   removeDesktopData,
 } from '../lib/desktop';
-import { guardNavigation } from '../lib/navigation';
+import { guardNavigation, navigate } from '../lib/navigation';
+import { SettingsNav } from './settings-nav';
 import { captureAnalytics, type AnalyticsProperties } from '../lib/analytics';
 import { errorMessage } from '../lib/api';
 
@@ -31,6 +32,7 @@ export function AccountSettings({
   initialTab,
   openRequest,
   onOpenChange,
+  onSection,
   onReplayOnboarding,
   onOpenSource,
 }: {
@@ -39,6 +41,7 @@ export function AccountSettings({
   initialTab: AccountTab;
   openRequest: number;
   onOpenChange(open: boolean): void;
+  onSection(tab: AccountTab, trigger: HTMLElement): void;
   onReplayOnboarding?(): void;
   onOpenSource?(messageId: string, botId?: string): void;
 }) {
@@ -56,7 +59,12 @@ export function AccountSettings({
   const [privacyError, setPrivacyError] = useState('');
   const [removing, setRemoving] = useState(false);
   const [skillImport, setSkillImport] = useState(0);
-  const content = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement | null>(null);
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  const scrollerRef = useCallback((node: HTMLDivElement | null) => {
+    content.current = node;
+    setScroller(node);
+  }, []);
   const jumped = useRef<{ target: string; top: number } | null>(null);
   const reviewTitle = useRef<HTMLHeadingElement>(null);
   const exitAction = useRef<(() => void) | null>(null);
@@ -125,39 +133,6 @@ export function AccountSettings({
     window.addEventListener('beforeunload', unload);
     return () => window.removeEventListener('beforeunload', unload);
   }, [open]);
-  useEffect(() => {
-    if (!open) return;
-    const escape = (event: KeyboardEvent) => {
-      if (
-        event.key !== 'Escape' ||
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.repeat ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.shiftKey
-      )
-        return;
-      const overlays = document.querySelectorAll<HTMLElement>(
-        '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"][aria-expanded="true"], dialog[open]',
-      );
-      if (
-        [...overlays].some(
-          (overlay) =>
-            !overlay.closest('[hidden], [inert]') &&
-            !overlay.hasAttribute('data-closed') &&
-            overlay.getClientRects().length &&
-            getComputedStyle(overlay).visibility !== 'hidden',
-        )
-      )
-        return;
-      event.preventDefault();
-      requestExit(() => onOpenChange(false));
-    };
-    window.addEventListener('keydown', escape);
-    return () => window.removeEventListener('keydown', escape);
-  }, [open, onOpenChange, requestExit]);
   function jump(target: string, smooth = false, focus = true) {
     const scroller = content.current;
     const heading = document.getElementById(`${id}-${target}`);
@@ -193,9 +168,8 @@ export function AccountSettings({
     memorySourceView.current = null;
     const frame = requestAnimationFrame(() => jump(selected.id));
     return () => cancelAnimationFrame(frame);
-  }, [open, selected.id, openRequest]);
+  }, [open, selected.id, openRequest, scroller]);
   useEffect(() => {
-    const scroller = content.current;
     if (!open || !scroller) return;
     const release = () => {
       jumped.current = null;
@@ -215,7 +189,7 @@ export function AccountSettings({
       resized?.disconnect();
       for (const name of events) settings.removeEventListener(name, release, { capture: true });
     };
-  }, [open]);
+  }, [open, scroller]);
   useEffect(() => {
     if (!open) return;
     const key = `${openRequest}:${section}`;
@@ -291,311 +265,332 @@ export function AccountSettings({
     });
   return (
     <SettingsDraftContext.Provider value={register}>
-      <section className="account-settings settings-page" hidden={!open} aria-label="Settings">
-        {open && (
-          <>
-            <div className="settings-main">
-              <div className="settings-scroll" ref={content} onScroll={trackScroll}>
-                <div className="account-settings-body">
-                  {native.error && (
-                    <Notice>
-                      {native.error}
-                      {!native.settings && (
-                        <Button variant="ghost" size="sm" onClick={() => void native.refresh()}>
-                          Try again
-                        </Button>
-                      )}
-                    </Notice>
-                  )}
-                  <section className="settings-category" aria-labelledby={`${id}-general`}>
-                    <h2 id={`${id}-general`} tabIndex={-1}>
-                      General
-                    </h2>
-                    <GeneralPreferences account={account} native={native} desktop={desktop} />
-                    {onReplayOnboarding && (
-                      <section className="account-region">
-                        <div className="account-preference-row">
-                          <span>Onboarding</span>
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            onClick={() => requestExit(onReplayOnboarding)}
-                          >
-                            Replay onboarding
-                          </Button>
-                        </div>
-                      </section>
+      <Dialog
+        open={open}
+        onOpenChange={(next, details) => {
+          if (next) return;
+          if (
+            (details.reason === 'escape-key' && details.event.defaultPrevented) ||
+            !requestExit(() => onOpenChange(false))
+          )
+            details.cancel();
+        }}
+      >
+        <DialogContent
+          className="account-settings settings-dialog"
+          initialFocus={() => document.getElementById(`${id}-${selected.id}`)}
+          finalFocus={false}
+        >
+          <DialogTitle className="sr-only">Settings</DialogTitle>
+          <SettingsNav
+            active={section}
+            onSection={onSection}
+            onNavigate={(path) => {
+              navigate(path);
+              window.requestAnimationFrame(() => {
+                if (window.location.pathname === path)
+                  document.getElementById('workspace')?.focus({ preventScroll: true });
+              });
+            }}
+          />
+          <div className="settings-main">
+            <div className="settings-scroll" ref={scrollerRef} onScroll={trackScroll}>
+              <div className="account-settings-body">
+                {native.error && (
+                  <Notice>
+                    {native.error}
+                    {!native.settings && (
+                      <Button variant="ghost" size="sm" onClick={() => void native.refresh()}>
+                        Try again
+                      </Button>
                     )}
-                  </section>
-                  <section className="settings-category" aria-labelledby={`${id}-notifications`}>
-                    <h2 id={`${id}-notifications`} tabIndex={-1}>
-                      Notifications
-                    </h2>
-                    {desktop ? (
-                      <section className="account-region">
-                        <div className="account-preference-row">
-                          <span>Notifications</span>
-                          <Switch
-                            checked={native.settings?.notifications ?? false}
-                            disabled={native.busy || !native.settings}
-                            aria-label="Notifications"
-                            onCheckedChange={(notifications) =>
-                              void native.save({ notifications }).catch(() => {})
-                            }
-                          />
-                        </div>
-                        <div className="account-preference-row">
-                          <span>Play a sound</span>
-                          <Switch
-                            checked={native.settings?.notificationSound ?? false}
-                            disabled={
-                              native.busy || !native.settings || !native.settings.notifications
-                            }
-                            aria-label="Play a sound"
-                            onCheckedChange={(notificationSound) =>
-                              void native.save({ notificationSound }).catch(() => {})
-                            }
-                          />
-                        </div>
-                        <p className="field-hint">
-                          If they don’t appear, check your computer’s notification and Focus
-                          settings.
-                        </p>
-                      </section>
-                    ) : (
-                      <BrowserNotificationSettings ownerId={account.user.id} />
-                    )}
-                    <QuietHours />
-                  </section>
-                  <section className="settings-category" aria-labelledby={`${id}-models`}>
-                    <h2 id={`${id}-models`} tabIndex={-1}>
-                      Models
-                    </h2>
-                    <ModelSettings />
-                  </section>
-                  <section className="settings-category" aria-labelledby={`${id}-voice`}>
-                    <h2 id={`${id}-voice`} tabIndex={-1}>
-                      Voice & audio
-                    </h2>
-                    <VoiceSettings onBusyChange={setVoiceBusy} />
-                  </section>
-                  <section
-                    className="settings-category settings-memory"
-                    aria-labelledby={`${id}-memory`}
-                  >
-                    <h2 id={`${id}-memory`} tabIndex={-1}>
-                      Memory
-                    </h2>
-                    <Memory
-                      onDone={() => requestExit(() => onOpenChange(false))}
-                      onOpenSource={source}
-                      initialView={
-                        memorySourceView.current?.ownerId === account.user.id
-                          ? memorySourceView.current.view
-                          : undefined
-                      }
-                      onOpenSkills={() => {
-                        jump('skills', true);
-                        setSkillImport((count) => count + 1);
-                      }}
-                    />
-                  </section>
-                  <section
-                    className="settings-category settings-memory"
-                    aria-labelledby={`${id}-skills`}
-                  >
-                    <h2 id={`${id}-skills`} tabIndex={-1}>
-                      Skills
-                    </h2>
-                    <Memory
-                      section="skills"
-                      importRequest={skillImport}
-                      onDone={() => requestExit(() => onOpenChange(false))}
-                    />
-                  </section>
-                  <section className="settings-category" aria-labelledby={`${id}-computer`}>
-                    <h2 id={`${id}-computer`} tabIndex={-1}>
-                      Computer use
-                    </h2>
-                    <ComputerUseSettings />
-                  </section>
-                  <section
-                    className="settings-category settings-privacy"
-                    aria-labelledby={`${id}-privacy`}
-                  >
-                    <h2 id={`${id}-privacy`} tabIndex={-1}>
-                      Privacy & data
-                    </h2>
-                    <DataSharing
-                      className="settings-data-sharing"
-                      usage={account.usageData}
-                      traces={account.traces}
-                    />
+                  </Notice>
+                )}
+                <section className="settings-category" aria-labelledby={`${id}-general`}>
+                  <h2 id={`${id}-general`} tabIndex={-1}>
+                    General
+                  </h2>
+                  <GeneralPreferences account={account} native={native} desktop={desktop} />
+                  {onReplayOnboarding && (
                     <section className="account-region">
                       <div className="account-preference-row">
-                        <span>Share usage data</span>
+                        <span>Onboarding</span>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => requestExit(onReplayOnboarding)}
+                        >
+                          Replay onboarding
+                        </Button>
+                      </div>
+                    </section>
+                  )}
+                </section>
+                <section className="settings-category" aria-labelledby={`${id}-notifications`}>
+                  <h2 id={`${id}-notifications`} tabIndex={-1}>
+                    Notifications
+                  </h2>
+                  {desktop ? (
+                    <section className="account-region">
+                      <div className="account-preference-row">
+                        <span>Notifications</span>
                         <Switch
-                          checked={account.usageData}
+                          checked={native.settings?.notifications ?? false}
+                          disabled={native.busy || !native.settings}
+                          aria-label="Notifications"
+                          onCheckedChange={(notifications) =>
+                            void native.save({ notifications }).catch(() => {})
+                          }
+                        />
+                      </div>
+                      <div className="account-preference-row">
+                        <span>Play a sound</span>
+                        <Switch
+                          checked={native.settings?.notificationSound ?? false}
+                          disabled={
+                            native.busy || !native.settings || !native.settings.notifications
+                          }
+                          aria-label="Play a sound"
+                          onCheckedChange={(notificationSound) =>
+                            void native.save({ notificationSound }).catch(() => {})
+                          }
+                        />
+                      </div>
+                      <p className="field-hint">
+                        If they don’t appear, check your computer’s notification and Focus settings.
+                      </p>
+                    </section>
+                  ) : (
+                    <BrowserNotificationSettings ownerId={account.user.id} />
+                  )}
+                  <QuietHours />
+                </section>
+                <section className="settings-category" aria-labelledby={`${id}-models`}>
+                  <h2 id={`${id}-models`} tabIndex={-1}>
+                    Models
+                  </h2>
+                  <ModelSettings />
+                </section>
+                <section className="settings-category" aria-labelledby={`${id}-voice`}>
+                  <h2 id={`${id}-voice`} tabIndex={-1}>
+                    Voice & audio
+                  </h2>
+                  <VoiceSettings onBusyChange={setVoiceBusy} />
+                </section>
+                <section
+                  className="settings-category settings-memory"
+                  aria-labelledby={`${id}-memory`}
+                >
+                  <h2 id={`${id}-memory`} tabIndex={-1}>
+                    Memory
+                  </h2>
+                  <Memory
+                    onDone={() => requestExit(() => onOpenChange(false))}
+                    onOpenSource={source}
+                    initialView={
+                      memorySourceView.current?.ownerId === account.user.id
+                        ? memorySourceView.current.view
+                        : undefined
+                    }
+                    onOpenSkills={() => {
+                      jump('skills', true);
+                      setSkillImport((count) => count + 1);
+                    }}
+                  />
+                </section>
+                <section
+                  className="settings-category settings-memory"
+                  aria-labelledby={`${id}-skills`}
+                >
+                  <h2 id={`${id}-skills`} tabIndex={-1}>
+                    Skills
+                  </h2>
+                  <Memory
+                    section="skills"
+                    importRequest={skillImport}
+                    onDone={() => requestExit(() => onOpenChange(false))}
+                  />
+                </section>
+                <section className="settings-category" aria-labelledby={`${id}-computer`}>
+                  <h2 id={`${id}-computer`} tabIndex={-1}>
+                    Computer use
+                  </h2>
+                  <ComputerUseSettings />
+                </section>
+                <section
+                  className="settings-category settings-privacy"
+                  aria-labelledby={`${id}-privacy`}
+                >
+                  <h2 id={`${id}-privacy`} tabIndex={-1}>
+                    Privacy & data
+                  </h2>
+                  <DataSharing
+                    className="settings-data-sharing"
+                    usage={account.usageData}
+                    traces={account.traces}
+                  />
+                  <section className="account-region">
+                    <div className="account-preference-row">
+                      <span>Share usage data</span>
+                      <Switch
+                        checked={account.usageData}
+                        disabled={account.saving}
+                        aria-label="Share usage data"
+                        onCheckedChange={(usageData) => {
+                          setPrivacyError('');
+                          void account.onUsageData(usageData).catch((cause) => {
+                            if (active.current) setPrivacyError(errorMessage(cause));
+                          });
+                        }}
+                      />
+                    </div>
+                    <p className="field-hint">
+                      Share how you use Nod, including your onboarding answers and your email if you
+                      gave it, without your messages or screen recordings.
+                    </p>
+                  </section>
+                  {account.traces !== undefined && (
+                    <section className="account-region">
+                      <div className="account-preference-row">
+                        <span>Share conversation traces</span>
+                        <Switch
+                          checked={account.traces}
                           disabled={account.saving}
-                          aria-label="Share usage data"
-                          onCheckedChange={(usageData) => {
+                          aria-label="Share conversation traces"
+                          onCheckedChange={(traces) => {
                             setPrivacyError('');
-                            void account.onUsageData(usageData).catch((cause) => {
+                            void account.onTraces(traces).catch((cause) => {
                               if (active.current) setPrivacyError(errorMessage(cause));
                             });
                           }}
                         />
                       </div>
+                      <p className="field-hint">Help improve replies.</p>
+                      <p className="field-hint">Kept for 14 days. Never used to train AI models.</p>
+                    </section>
+                  )}
+                  <LocalFilesSettings />
+                  {desktopRuntimeAvailable() && (
+                    <section className="account-region">
+                      <div className="account-preference-row">
+                        <span>Remove all data</span>
+                        <Button
+                          variant="destructive"
+                          disabled={busy}
+                          onClick={() =>
+                            requestExit(() => {
+                              setRemoving(true);
+                              setPrivacyError('');
+                              void removeDesktopData()
+                                .catch((cause) => {
+                                  if (active.current) setPrivacyError(errorMessage(cause));
+                                })
+                                .finally(() => {
+                                  if (active.current) setRemoving(false);
+                                });
+                            })
+                          }
+                        >
+                          Remove all data
+                        </Button>
+                      </div>
                       <p className="field-hint">
-                        Share how you use Nod, including your onboarding answers and your email if
-                        you gave it, without your messages or screen recordings.
+                        Erase the data on this computer and start setup again.
                       </p>
                     </section>
-                    {account.traces !== undefined && (
-                      <section className="account-region">
-                        <div className="account-preference-row">
-                          <span>Share conversation traces</span>
-                          <Switch
-                            checked={account.traces}
-                            disabled={account.saving}
-                            aria-label="Share conversation traces"
-                            onCheckedChange={(traces) => {
-                              setPrivacyError('');
-                              void account.onTraces(traces).catch((cause) => {
-                                if (active.current) setPrivacyError(errorMessage(cause));
-                              });
-                            }}
-                          />
-                        </div>
-                        <p className="field-hint">Help improve replies.</p>
-                        <p className="field-hint">
-                          Kept for 14 days. Never used to train AI models.
-                        </p>
-                      </section>
-                    )}
-                    <LocalFilesSettings />
-                    {desktopRuntimeAvailable() && (
-                      <section className="account-region">
-                        <div className="account-preference-row">
-                          <span>Remove all data</span>
-                          <Button
-                            variant="destructive"
-                            disabled={busy}
-                            onClick={() =>
-                              requestExit(() => {
-                                setRemoving(true);
-                                setPrivacyError('');
-                                void removeDesktopData()
-                                  .catch((cause) => {
-                                    if (active.current) setPrivacyError(errorMessage(cause));
-                                  })
-                                  .finally(() => {
-                                    if (active.current) setRemoving(false);
-                                  });
-                              })
-                            }
-                          >
-                            Remove all data
-                          </Button>
-                        </div>
-                        <p className="field-hint">
-                          Erase the data on this computer and start setup again.
-                        </p>
-                      </section>
-                    )}
-                    {privacyError && <Notice>{privacyError}</Notice>}
-                  </section>
-                </div>
-              </div>
-              {(changes.length > 0 || error) && (
-                <footer className="settings-save-bar">
-                  <div>
-                    {error ? (
-                      <p className="settings-save-error" role="alert">
-                        {error}
-                      </p>
-                    ) : (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => {
-                          exitAction.current = null;
-                          setReview(true);
-                        }}
-                      >
-                        {changes.length} unsaved {changes.length === 1 ? 'change' : 'changes'}
-                      </Button>
-                    )}
-                  </div>
-                  {changes.length > 0 && (
-                    <div className="settings-save-actions">
-                      <Button variant="ghost" disabled={busy} onClick={() => discardAll(false)}>
-                        Discard
-                      </Button>
-                      <Button disabled={busy} onClick={() => void saveAll(false)}>
-                        {saving ? 'Saving…' : 'Save changes'}
-                      </Button>
-                    </div>
                   )}
-                </footer>
-              )}
-            </div>
-          </>
-        )}
-      </section>
-      <Dialog
-        open={open && review}
-        onOpenChange={(next) => {
-          if (!saving) {
-            setReview(next);
-            if (!next) exitAction.current = null;
-          }
-        }}
-      >
-        <DialogContent className="settings-review-dialog" initialFocus={reviewTitle}>
-          <DialogTitle ref={reviewTitle} tabIndex={-1}>
-            {exitAction.current ? 'Save your changes?' : 'Unsaved changes'}
-          </DialogTitle>
-          <DialogDescription>
-            {exitAction.current
-              ? 'Review your edits before leaving Settings.'
-              : 'These changes haven’t been saved.'}
-          </DialogDescription>
-          <dl className="settings-change-list">
-            {changes.map((change, index) => (
-              <div key={`${change.label}-${index}`}>
-                <dt>{change.label}</dt>
-                <dd>
-                  <span>{change.before || 'Not set'}</span>
-                  <ArrowUpRight size={14} aria-hidden="true" />
-                  <strong>{change.after || 'Not set'}</strong>
-                </dd>
+                  {privacyError && <Notice>{privacyError}</Notice>}
+                </section>
               </div>
-            ))}
-          </dl>
-          {error && <Notice>{error}</Notice>}
-          <div className="dialog-actions">
-            <Button
-              variant="ghost"
-              disabled={busy}
-              onClick={() => {
-                setReview(false);
-                exitAction.current = null;
-              }}
-            >
-              Keep editing
-            </Button>
-            <Button
-              variant="secondary"
-              disabled={busy}
-              onClick={() => discardAll(Boolean(exitAction.current))}
-            >
-              Discard
-            </Button>
-            <Button disabled={busy} onClick={() => void saveAll(Boolean(exitAction.current))}>
-              {saving ? 'Saving…' : exitAction.current ? 'Save and continue' : 'Save changes'}
-            </Button>
+            </div>
+            {(changes.length > 0 || error) && (
+              <footer className="settings-save-bar">
+                <div>
+                  {error ? (
+                    <p className="settings-save-error" role="alert">
+                      {error}
+                    </p>
+                  ) : (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        exitAction.current = null;
+                        setReview(true);
+                      }}
+                    >
+                      {changes.length} unsaved {changes.length === 1 ? 'change' : 'changes'}
+                    </Button>
+                  )}
+                </div>
+                {changes.length > 0 && (
+                  <div className="settings-save-actions">
+                    <Button variant="ghost" disabled={busy} onClick={() => discardAll(false)}>
+                      Discard
+                    </Button>
+                    <Button disabled={busy} onClick={() => void saveAll(false)}>
+                      {saving ? 'Saving…' : 'Save changes'}
+                    </Button>
+                  </div>
+                )}
+              </footer>
+            )}
           </div>
+          <Dialog
+            open={open && review}
+            onOpenChange={(next) => {
+              if (!saving) {
+                setReview(next);
+                if (!next) exitAction.current = null;
+              }
+            }}
+          >
+            <DialogContent className="settings-review-dialog" initialFocus={reviewTitle}>
+              <DialogTitle ref={reviewTitle} tabIndex={-1}>
+                {exitAction.current ? 'Save your changes?' : 'Unsaved changes'}
+              </DialogTitle>
+              <DialogDescription>
+                {exitAction.current
+                  ? 'Review your edits before leaving Settings.'
+                  : 'These changes haven’t been saved.'}
+              </DialogDescription>
+              <dl className="settings-change-list">
+                {changes.map((change, index) => (
+                  <div key={`${change.label}-${index}`}>
+                    <dt>{change.label}</dt>
+                    <dd>
+                      <span>{change.before || 'Not set'}</span>
+                      <ArrowUpRight size={14} aria-hidden="true" />
+                      <strong>{change.after || 'Not set'}</strong>
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+              {error && <Notice>{error}</Notice>}
+              <div className="dialog-actions">
+                <Button
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => {
+                    setReview(false);
+                    exitAction.current = null;
+                  }}
+                >
+                  Keep editing
+                </Button>
+                <Button
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() => discardAll(Boolean(exitAction.current))}
+                >
+                  Discard
+                </Button>
+                <Button disabled={busy} onClick={() => void saveAll(Boolean(exitAction.current))}>
+                  {saving ? 'Saving…' : exitAction.current ? 'Save and continue' : 'Save changes'}
+                </Button>
+              </div>
+            </DialogContent>
+          </Dialog>
         </DialogContent>
       </Dialog>
     </SettingsDraftContext.Provider>

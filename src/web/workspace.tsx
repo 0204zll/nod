@@ -2,7 +2,6 @@ import { plainText } from '../shared/plain-text';
 import { lazy, Suspense, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft } from './components/common-icons';
 import { ChatTop, BotNav, PanelProvider, NewBotDialog, Toasts, newBot } from './components/bots';
-import { SettingsNav } from './components/settings-nav';
 import {
   ChatBots,
   chatUnread,
@@ -26,7 +25,6 @@ import { preparedWorkId } from '../shared/app-links';
 import { parseClayAvatar } from '../shared/clay-avatar';
 import { readUiPreference, writeUiPreference } from './lib/ui-preferences';
 import type { AccountPreferences, SessionResponse } from '../shared/account';
-import { isSettingsPage } from './lib/settings-sections';
 import type { AccountControls } from './components/account-menu';
 import { resolveBrowserRegion, setDateFormat } from './lib/date-format';
 import { useBrowserTimeZone } from './hooks/use-browser-time-zone';
@@ -199,15 +197,12 @@ export default function WorkspaceView({
   useEffect(() => {
     if (botRemoved) replaceNavigation('/');
   }, [botRemoved]);
-  const inSettings = path.startsWith('/settings') || path === '/usage' || path === '/vault';
   const chatTone = openBot ? parseClayAvatar(openBot.avatar)?.color : undefined;
   useEffect(() => {
     const changed = () => void refresh();
     window.addEventListener('nod:bots-changed', changed);
     return () => window.removeEventListener('nod:bots-changed', changed);
   }, [refresh]);
-  const lastSettings = useRef('/settings');
-  if (inSettings) lastSettings.current = path;
   const mainStreams = useMemo(() => streamsForChat(streams, null), [streams]);
   const mainState = useMemo(
     () =>
@@ -324,7 +319,7 @@ export default function WorkspaceView({
     <div
       ref={shell}
       data-tone={chatTone}
-      className={`app-shell${entering ? ' shell-entering' : ''}${inSettings ? ' settings-open' : ''}`}
+      className={`app-shell${entering ? ' shell-entering' : ''}`}
     >
       <PanelProvider
         path={path}
@@ -350,10 +345,9 @@ export default function WorkspaceView({
               nodWorking={nodWorking}
               nodUnread={path !== '/' && (unread.count > 0 || unread.pending)}
               path={path}
-              settingsActive={inSettings}
               unread={(bot) => chatUnread(bot, chatCursors)}
               onNavigate={navigate}
-              onSettings={() => navigate(lastSettings.current)}
+              onSettings={(trigger) => account.onSettings('General', trigger)}
               rail={panelHidden}
             />
           }
@@ -364,13 +358,8 @@ export default function WorkspaceView({
         <ChatBots.Provider value={bots}>
           <div className="workspace-frame">
             <div className="workspace-body">
-              <main
-                id="workspace"
-                className={`main-workspace${inSettings ? ' main-settings' : ''}`}
-                tabIndex={-1}
-              >
-                {inSettings && <SettingsNav path={path} account={account} onNavigate={navigate} />}
-                {!inSettings && <PageHeader path={path} />}
+              <main id="workspace" className="main-workspace" tabIndex={-1}>
+                <PageHeader path={path} />
                 <Suspense fallback={<ChatSkeleton />}>
                   {(path === '/' || chatVisited) && (
                     <div className="chat-route chat-surface" hidden={path !== '/'}>
@@ -468,8 +457,7 @@ export default function WorkspaceView({
                   {preparedWorkId(path) && <PreparedWork key={path} id={preparedWorkId(path)!} />}
                   {settings}
                 </Suspense>
-                {!isSettingsPage(path) &&
-                  !preparedWorkId(path) &&
+                {!preparedWorkId(path) &&
                   !(openBotId && (openBot || !state || botRemoved)) &&
                   !sidebarItems.some((item) => item.path === path) && (
                     <div className="empty-state">
