@@ -18,7 +18,16 @@ import {
   type ConnectedVoiceProvider,
   type LocalVoiceStatus,
 } from './voice-picker';
-import { Button, Dialog, DialogContent, DialogTitle, Notice } from './ui';
+import {
+  AlertDialog,
+  Button,
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  Notice,
+  Toggle,
+  ToggleGroup,
+} from './ui';
 
 interface SpeechSettings {
   transcription: boolean;
@@ -345,7 +354,6 @@ export function VoiceSettings({ onBusyChange }: { onBusyChange(busy: boolean): v
               variant="outline"
               size="sm"
               className="voice-access-button"
-              aria-label="Allow microphone access"
               disabled={!recorder.supported || recorder.discovering}
               onClick={() =>
                 permission === 'denied'
@@ -353,7 +361,13 @@ export function VoiceSettings({ onBusyChange }: { onBusyChange(busy: boolean): v
                   : void recorder.discoverMicrophones()
               }
             >
-              {recorder.discovering ? 'Waiting for permission…' : 'Allow access'}
+              {recorder.discovering ? (
+                'Waiting for permission…'
+              ) : (
+                <>
+                  Allow access<span className="sr-only"> to the microphone</span>
+                </>
+              )}
             </Button>
           )}
         </div>
@@ -438,7 +452,15 @@ export function VoiceSettings({ onBusyChange }: { onBusyChange(busy: boolean): v
           )}
           <div className="account-preference-row voice-spoken-row">
             <span id={`${id}-replies`}>Spoken replies</span>
-            <div className="voice-reply-options" role="group" aria-labelledby={`${id}-replies`}>
+            <ToggleGroup
+              className="voice-reply-options"
+              aria-labelledby={`${id}-replies`}
+              value={[pendingReply ?? data.speechReply]}
+              disabled={saving}
+              onValueChange={([value]) => {
+                if (value && value !== data.speechReply) void save({ speechReply: value });
+              }}
+            >
               {(
                 [
                   ['auto', 'Auto'],
@@ -447,19 +469,11 @@ export function VoiceSettings({ onBusyChange }: { onBusyChange(busy: boolean): v
                   ['never', 'Off'],
                 ] as const
               ).map(([value, label]) => (
-                <button
-                  key={value}
-                  type="button"
-                  aria-pressed={(pendingReply ?? data.speechReply) === value}
-                  disabled={saving}
-                  onClick={() => {
-                    if (value !== data.speechReply) void save({ speechReply: value });
-                  }}
-                >
+                <Toggle key={value} value={value}>
                   {label}
-                </button>
+                </Toggle>
               ))}
-            </div>
+            </ToggleGroup>
           </div>
         </>
       ) : (
@@ -489,21 +503,18 @@ export function VoiceSettings({ onBusyChange }: { onBusyChange(busy: boolean): v
           if (connectionDirty) setDiscardConnection(true);
           else setConnection(null);
         }}
+        onOpenChangeComplete={(open) => {
+          if (open) return;
+          if (returnToChooser.current) {
+            returnToChooser.current = false;
+            setPickerOpen(true);
+          } else
+            voiceRow.current
+              ?.querySelector<HTMLButtonElement>('.voice-picker-trigger')
+              ?.focus({ preventScroll: true });
+        }}
       >
-        <DialogContent
-          className="voice-connection-dialog"
-          aria-describedby={undefined}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            if (returnToChooser.current) {
-              returnToChooser.current = false;
-              setPickerOpen(true);
-            } else
-              voiceRow.current
-                ?.querySelector<HTMLButtonElement>('.voice-picker-trigger')
-                ?.focus({ preventScroll: true });
-          }}
-        >
+        <DialogContent className="voice-connection-dialog" finalFocus={false}>
           <DialogTitle>
             {connection ? voiceProviderNames[connection] : 'Voice connection'}
           </DialogTitle>
@@ -530,8 +541,8 @@ export function VoiceSettings({ onBusyChange }: { onBusyChange(busy: boolean): v
           )}
         </DialogContent>
       </Dialog>
-      <Dialog open={discardConnection} onOpenChange={setDiscardConnection}>
-        <DialogContent aria-describedby={undefined}>
+      <AlertDialog open={discardConnection} onOpenChange={setDiscardConnection}>
+        <DialogContent>
           <DialogTitle>Discard connection details?</DialogTitle>
           <p className="field-hint">These details haven’t been saved.</p>
           <div className="dialog-actions">
@@ -549,7 +560,7 @@ export function VoiceSettings({ onBusyChange }: { onBusyChange(busy: boolean): v
             </Button>
           </div>
         </DialogContent>
-      </Dialog>
+      </AlertDialog>
       <Dialog open={permissionHelp} onOpenChange={setPermissionHelp}>
         <DialogContent aria-describedby={`${id}-permission-help`}>
           <DialogTitle>Microphone access</DialogTitle>

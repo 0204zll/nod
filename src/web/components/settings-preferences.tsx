@@ -5,7 +5,8 @@ import type { HourCycle } from '../../shared/contracts';
 import type { AccountControls } from './account-menu';
 import type { useDesktopSettings } from './desktop-settings';
 import { Check, Minus, Monitor, Moon, Plus, Sun } from './icons';
-import { Button, Loading, Notice, Switch } from './ui';
+import { Switch } from './check-controls';
+import { Button, Loading, Notice, Toggle, ToggleGroup } from './ui';
 import { SearchPicker } from './search-picker';
 import { TimeZonePicker } from './time-zone-picker';
 import { TimePicker } from './time-picker';
@@ -250,33 +251,30 @@ export function GeneralPreferences({
       .sort((a, b) => a.label.localeCompare(b.label, 'en')),
   ];
   const format = data ? dateFormatFrom(data) : null;
-  const zones = format
-    ? [...new Set([format.timeZone, ...(Intl.supportedValuesOf?.('timeZone') ?? [])])].sort()
-    : [];
   return (
     <>
       <section className="account-region" aria-labelledby={`${id}-appearance`}>
         <h3 id={`${id}-appearance`}>Appearance</h3>
-        <div className="account-theme-previews" role="group" aria-label="Theme">
+        <ToggleGroup
+          className="account-theme-previews"
+          aria-label="Theme"
+          value={theme ? [theme] : ([] as AccountTheme[])}
+          disabled={themeBusy}
+          onValueChange={([value]) => {
+            if (!value) return;
+            setError('');
+            void (desktop ? native.save({ theme: value }) : account.onTheme(value)).catch(
+              (cause) => {
+                if (active.current) setError(errorMessage(cause));
+              },
+            );
+          }}
+        >
           {(['system', 'light', 'dark'] as AccountTheme[]).map((value) => {
             const Icon = value === 'system' ? Monitor : value === 'light' ? Sun : Moon;
             const label = value[0].toUpperCase() + value.slice(1);
             return (
-              <button
-                key={value}
-                type="button"
-                aria-label={`${label} theme`}
-                aria-pressed={theme === value}
-                disabled={themeBusy}
-                onClick={() => {
-                  setError('');
-                  void (desktop ? native.save({ theme: value }) : account.onTheme(value)).catch(
-                    (cause) => {
-                      if (active.current) setError(errorMessage(cause));
-                    },
-                  );
-                }}
-              >
+              <Toggle key={value} value={value} aria-label={`${label} theme`}>
                 <ThemePreview theme={value} />
                 <span className="account-theme-label">
                   <Icon size={18} aria-hidden="true" />
@@ -285,10 +283,10 @@ export function GeneralPreferences({
                     {theme === value && <Check size={14} aria-hidden="true" />}
                   </span>
                 </span>
-              </button>
+              </Toggle>
             );
           })}
-        </div>
+        </ToggleGroup>
         {desktop && desktopZoomAvailable() && <FontSizeControls />}
       </section>
       <section className="account-region" aria-labelledby={`${id}-date`}>
@@ -324,29 +322,30 @@ export function GeneralPreferences({
             <p className="field-hint">Date and number formatting.</p>
             <div className="account-preference-row">
               <span id={`${id}-clock`}>Clock</span>
-              <div className="settings-segmented" role="group" aria-labelledby={`${id}-clock`}>
+              <ToggleGroup
+                className="settings-segmented"
+                aria-labelledby={`${id}-clock`}
+                value={[data.hourCycle]}
+                disabled={busy}
+                onValueChange={([value]) => {
+                  if (value) void save({ hourCycle: value });
+                }}
+              >
                 {clocks.map((option) => (
-                  <Button
+                  <Toggle
                     key={option.value}
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    disabled={busy}
-                    aria-pressed={data.hourCycle === option.value}
-                    onClick={() => {
-                      if (data.hourCycle !== option.value) void save({ hourCycle: option.value });
-                    }}
+                    value={option.value}
+                    render={<Button size="sm" variant="ghost" />}
                   >
                     {option.label}
-                  </Button>
+                  </Toggle>
                 ))}
-              </div>
+              </ToggleGroup>
             </div>
             <div className="account-preference-row">
               <span id={`${id}-zone`}>Time zone</span>
               <TimeZonePicker
                 value={format.timeZone}
-                zones={zones}
                 labelledBy={`${id}-zone`}
                 disabled={busy}
                 onChange={(timeZone) => {
@@ -564,7 +563,8 @@ export function QuietHours() {
         {!draft.proactivePaused && unpriced && (
           <Notice kind="info">
             {unpriced} has no price, so automatic preparation can't stay within its allowance and
-            doesn't run. Choose a priced model in Models.
+            doesn't run. In Models, choose a priced model or set a price for an OpenAI-compatible
+            connection.
           </Notice>
         )}
       </section>
