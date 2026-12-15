@@ -1,10 +1,7 @@
 {
-  "version": "0.10.6",
-  "previousTag": "nod-v0.10.5",
-  "source": "4f06c87443c26becb6c451b1d4825c1a8426a062",
-  "highlights": "This update gets WhatsApp working with Nod again.\n\n## Fixed in this release\n\n- **WhatsApp connects again:** since 1 December, WhatsApp turned away Nod's connection, so setup showed no QR code and linked phones kept trying to reconnect. Nod now connects with the version WhatsApp currently accepts, and the QR code shows again. A phone you linked earlier tries to reconnect by itself after the update. If WhatsApp still shows as disconnected, open **Channels** and select **Reconnect** on WhatsApp.",
-  "video": {
-    "url": "https://github.com/user-attachments/assets/a6d99e04-bb4b-43ad-9afe-134a0ff8dffd",
-    "releaseSha256": "dc6ab354d7888e1963a07534265b43219b67c1a1ffca2481ff4e8ec1a6908659"
-  }
+  "version": "0.10.16",
+  "previousTag": "nod-v0.10.15",
+  "source": "fe1e05985011779fa87e73124dbfc7d42b2d42cc",
+  "highlights": "## ⚡ Faster replies that use less\n\nIn our tests, Nod used about a third fewer tokens and answered about a third faster. Long chats are trimmed more tightly, and Nod reuses more of each request. You don't need to change anything.\n\n## Fixed in this release\n\n- **Two Nods on one WhatsApp:** Two Nods linked to the same WhatsApp account could answer each other in a loop. Nod now ignores messages another Nod sends. Update both Nods to stop it.\n- **Claude plan memory:** With a Claude plan, saving memories failed and the connection showed **Last request failed**. Memory saves work again.\n- **Bot questions:** When a bot finishes a scheduled task but still needs your answer, the question now stays visible in the sidebar, and the notification shows the new reply.\n- **Computer use on Mac:** Opening apps such as Preview no longer stalls. When Nod is missing Screen Recording or Accessibility permission, it now says so right away.\n- **Scheduled reads:** A schedule that reads a slightly wider date range or folder than you described is no longer held up for it.\n- **Windows startup:** If Windows can't start Nod's database because files are missing, Nod now names them and suggests reinstalling or checking your security software.",
+  "video": null
 }
