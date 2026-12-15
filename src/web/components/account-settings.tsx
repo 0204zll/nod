@@ -1,5 +1,14 @@
 import { focusMessage } from '../lib/bots';
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { ArrowUpRight } from './icons';
 import type { AccountControls, AccountTab } from './account-menu';
 import { Switch } from './check-controls';
@@ -26,6 +35,22 @@ import { captureAnalytics, type AnalyticsProperties } from '../lib/analytics';
 import { errorMessage } from '../lib/api';
 
 import { isSettingsPage, settingsSections } from '../lib/settings-sections';
+
+const Usage = lazy(() =>
+  Promise.all([
+    import('../pages/usage'),
+    import('../pages/usage.css'),
+    import('./workspace-command.css'),
+    import('./vault-details.css'),
+  ]).then(([m]) => ({ default: m.Usage })),
+);
+const Vault = lazy(() =>
+  Promise.all([
+    import('../pages/vault'),
+    import('../pages/usage.css'),
+    import('./vault-details.css'),
+  ]).then(([m]) => ({ default: m.Vault })),
+);
 
 export function AccountSettings({
   account,
@@ -145,7 +170,7 @@ export function AccountSettings({
   useEffect(() => {
     if (!open) return;
     const key = `${openRequest}:${section}`;
-    if (recorded.current === key) return;
+    if (recorded.current === key || section === 'usage' || section === 'vault') return;
     recorded.current = key;
     captureAnalytics('settings_viewed', {
       tab: section as AnalyticsProperties<'settings_viewed'>['tab'],
@@ -220,17 +245,7 @@ export function AccountSettings({
           finalFocus={false}
         >
           <DialogTitle className="sr-only">Settings</DialogTitle>
-          <SettingsNav
-            active={section}
-            onSection={onSection}
-            onNavigate={(path) => {
-              navigate(path);
-              window.requestAnimationFrame(() => {
-                if (window.location.pathname === path)
-                  document.getElementById('workspace')?.focus({ preventScroll: true });
-              });
-            }}
-          />
+          <SettingsNav active={section} onSection={onSection} />
           <div className="settings-main">
             <div className="settings-scroll" ref={content}>
               <div className="account-settings-body">
@@ -374,6 +389,27 @@ export function AccountSettings({
                   </h2>
                   <ComputerUseSettings />
                 </section>
+                {(section === 'usage' || section === 'vault') && (
+                  <Suspense fallback={null}>
+                    {(['usage', 'vault'] as const).map((page) => (
+                      <section
+                        key={page}
+                        className="settings-category settings-page"
+                        aria-labelledby={`${id}-${page}`}
+                        hidden={section !== page}
+                      >
+                        <h2 id={`${id}-${page}`} tabIndex={-1}>
+                          {page === 'usage' ? 'Usage' : 'Vault'}
+                        </h2>
+                        {page === 'usage' ? (
+                          <Usage hidden={section !== 'usage'} />
+                        ) : (
+                          <Vault hidden={section !== 'vault'} />
+                        )}
+                      </section>
+                    ))}
+                  </Suspense>
+                )}
                 <section
                   className="settings-category settings-privacy"
                   aria-labelledby={`${id}-privacy`}

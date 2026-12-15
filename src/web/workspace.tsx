@@ -46,21 +46,6 @@ import './components/artifact-drawer.css';
 
 const Chat = lazy(() => import('./pages/chat').then((m) => ({ default: m.Chat })));
 const BotChat = lazy(() => import('./pages/bot-chat').then((m) => ({ default: m.BotChat })));
-const Usage = lazy(() =>
-  Promise.all([
-    import('./pages/usage'),
-    import('./pages/usage.css'),
-    import('./components/workspace-command.css'),
-    import('./components/vault-details.css'),
-  ]).then(([m]) => ({ default: m.Usage })),
-);
-const Vault = lazy(() =>
-  Promise.all([
-    import('./pages/vault'),
-    import('./pages/usage.css'),
-    import('./components/vault-details.css'),
-  ]).then(([m]) => ({ default: m.Vault })),
-);
 const Apps = lazy(() =>
   Promise.all([
     import('./pages/apps'),
@@ -437,12 +422,6 @@ export default function WorkspaceView({
                   )}
                 </Suspense>
                 <Suspense fallback={null}>
-                  {(path === '/usage' || path === '/vault') && (
-                    <>
-                      <Usage hidden={path !== '/usage'} />
-                      <Vault hidden={path !== '/vault'} />
-                    </>
-                  )}
                   {path === '/apps' && (
                     <Apps key={ownerId} configuration={state?.configuration} onAsk={askInChat} />
                   )}

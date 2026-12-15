@@ -75,8 +75,6 @@ function Workspace(props: WorkspaceProps) {
   useBrowserNotifications(props.session.user!.id, appState.state);
   useEffect(() => {
     const { path } = props;
-    if (path === '/usage' || path === '/vault')
-      prefetchPageData(['/api/vault', '/api/vault/activity', '/api/trust']);
     if (path === '/tasks') prefetchPageData(['/api/tasks', '/api/schedules']);
     if (path === '/apps') prefetchPageData(['/api/apps', '/api/apps/catalog']);
   }, [props.path]);
@@ -178,6 +176,8 @@ function AuthenticatedApp({
   });
   useEffect(() => {
     if (path === '/settings/memory') prefetchPageData(['/api/memory']);
+    if (path === '/usage' || path === '/vault')
+      prefetchPageData(['/api/vault', '/api/vault/activity', '/api/trust']);
     if (!settingsOpen && path !== '/memory') settingsReturn.current = { path, trigger: null };
   }, [path, settingsOpen]);
   const [browserNotificationTarget, setBrowserNotificationTarget] = useState<string>();
