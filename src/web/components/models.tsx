@@ -4,6 +4,7 @@ import {
   Brain,
   Check,
   ChevronDown,
+  CircleAlert,
   ExternalLink,
   FileAudio,
   FileImage,
@@ -33,6 +34,7 @@ import { modelKeyError } from '../../shared/model-keys';
 import { ModelFailureInline } from './model-failure';
 import { appPages } from '../../shared/app-links';
 import {
+  connectionNeedsAttention,
   modelProviderInfo,
   modelProviderNames,
   modelProviders,
@@ -74,7 +76,7 @@ import { usePageData } from '../hooks/use-page-data';
 import { SearchPicker } from './search-picker';
 import { Tooltip } from './tooltip';
 import { useSettingsDraft } from './settings-drafts';
-import { desktopLinksAvailable } from '../lib/desktop';
+import { desktopRuntimeAvailable } from '../lib/desktop';
 import {
   AlertDialog,
   Button,
@@ -86,8 +88,8 @@ import {
   Loading,
   Notice,
   SearchField,
-  Select,
 } from './ui';
+import Select from './select';
 
 const listsPrices = (provider: ModelProvider) =>
   provider === 'openrouter' || provider === 'hostinger' || provider === 'bifrost';
@@ -144,11 +146,17 @@ const modelPrice = new Intl.NumberFormat('en-US', {
   maximumSignificantDigits: 4,
 });
 
+function serverSetting(provider: ModelProvider) {
+  if (provider === 'compatible') return 'OPENAI_COMPATIBLE_BASE_URL';
+  if (provider === 'bifrost') return 'BIFROST_BASE_URL';
+  return modelProviderInfo[provider].env;
+}
+
 function offersSignIn(provider: ModelProvider) {
   return (
     provider === 'openai' ||
     provider === 'openrouter' ||
-    (provider === 'anthropic' && desktopLinksAvailable())
+    (provider === 'anthropic' && desktopRuntimeAvailable())
   );
 }
 
@@ -231,7 +239,9 @@ function providerDescription(provider: ModelProvider) {
     case 'openai':
       return 'ChatGPT Plus or Pro plan, or an API key';
     case 'anthropic':
-      return 'Claude Pro or Max plan through Claude Code, or an API key';
+      return offersSignIn('anthropic')
+        ? 'Claude Pro or Max plan through Claude Code, or an API key'
+        : 'Claude with an Anthropic API key';
     case 'google':
       return 'Gemini with an AI Studio key · Argon requires paid access';
     case 'openrouter':
@@ -461,7 +471,145 @@ function AzureKeyFields({
 type ModelPanel =
   | { type: 'providers' }
   | { type: 'manage'; provider: ModelProvider }
+  | {
+      type: 'pricing';
+      provider: 'compatible';
+      connection: ModelConnection;
+      model: ModelChoice;
+      dirty: boolean;
+    }
   | { type: 'connect'; provider: ModelProvider; connectionId?: string };
+
+const priceFields = [
+  ['input', 'Input'],
+  ['output', 'Output'],
+  ['cacheRead', 'Cache read'],
+  ['cacheWrite', 'Cache write'],
+] as const;
+
+function ModelPricingForm({
+  panel,
+  setPanel,
+  models,
+}: {
+  panel: Extract<ModelPanel, { type: 'pricing' }>;
+  setPanel(panel: ModelPanel): void;
+  models: ReturnType<typeof useModels>;
+}) {
+  const { connection, model } = panel;
+  const saved = model.ownerPricing;
+  const rates = typeof saved === 'object' ? saved : undefined;
+  const [mode, setMode] = useState<'automatic' | 'free' | 'custom'>(
+    rates ? 'custom' : saved === 'free' ? 'free' : 'automatic',
+  );
+  function back() {
+    models.setError('');
+    setPanel({ type: 'manage', provider: 'compatible' });
+  }
+  return (
+    <form
+      className="model-key-form"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        const fields = new FormData(event.currentTarget);
+        const input = Number(fields.get('input'));
+        const pricing =
+          mode === 'custom'
+            ? {
+                input,
+                output: Number(fields.get('output')),
+                cacheRead: Number(fields.get('cacheRead') || input),
+                cacheWrite: Number(fields.get('cacheWrite') || input),
+              }
+            : mode === 'free'
+              ? 'free'
+              : null;
+        if (
+          await models.change(`/api/models/connections/${connection.id}/pricing`, 'PUT', {
+            modelId: model.id,
+            pricing,
+          })
+        )
+          back();
+      }}
+    >
+      <Field label="Model" hint={connectionName(connection)}>
+        <Select
+          className="input"
+          options={connection.models.map(({ id, name }) => ({ value: id, label: name }))}
+          value={model.id}
+          disabled={models.busy || panel.dirty}
+          onValueChange={(id) => {
+            const next = connection.models.find((item) => item.id === id);
+            if (next) setPanel({ ...panel, model: next });
+          }}
+        />
+      </Field>
+      <Field label="Pricing">
+        <Select
+          className="input"
+          options={[
+            { value: 'automatic', label: 'Automatic' },
+            { value: 'free', label: 'Free / included' },
+            { value: 'custom', label: 'Custom' },
+          ]}
+          value={mode}
+          disabled={models.busy}
+          onValueChange={(value) => {
+            setMode(value);
+            setPanel({ ...panel, dirty: true });
+          }}
+        />
+      </Field>
+      {mode === 'automatic' ? (
+        <p className="model-key-note">
+          {saved
+            ? 'Remove your override and use the price Nod finds, if available.'
+            : tokenPrice(model.pricing)}
+        </p>
+      ) : mode === 'free' ? (
+        <Notice kind="info">
+          Only choose this if requests cost you nothing extra. Nod records $0, so requests won’t
+          count toward spending limits or the automatic preparation allowance. Automatic preparation
+          still stops while it is paused or after its allowance is reached.
+        </Notice>
+      ) : (
+        <>
+          <p className="model-key-note">
+            USD per million tokens. Blank cache rates use the input rate.
+          </p>
+          <div className="model-price-fields">
+            {priceFields.map(([name, label]) => {
+              const required = name === 'input' || name === 'output';
+              return (
+                <Field key={name} label={label}>
+                  <Input
+                    type="number"
+                    name={name}
+                    min="0"
+                    step="any"
+                    required={required}
+                    defaultValue={rates?.[name]}
+                    disabled={models.busy}
+                    onChange={() => setPanel({ ...panel, dirty: true })}
+                  />
+                </Field>
+              );
+            })}
+          </div>
+        </>
+      )}
+      <div className="model-dialog-actions">
+        <Button type="button" variant="secondary" disabled={models.busy} onClick={back}>
+          Cancel
+        </Button>
+        <Button type="submit" disabled={models.busy || !panel.dirty}>
+          Save pricing
+        </Button>
+      </div>
+    </form>
+  );
+}
 
 function ModelSentences() {
   const models = useModels();
@@ -640,6 +788,7 @@ export function ModelSettings({ onDirtyChange }: { onDirtyChange?(dirty: boolean
   const keyProvider = panel?.type === 'connect' ? panel.provider : null;
   const busy = models.busy || flow.pending || !!flow.signIn;
   const formDirty = Boolean(
+    (panel?.type === 'pricing' && panel.dirty) ||
     key.trim() ||
     (url.trim() && url.trim() !== localServerAddress) ||
     Object.values(settings).some((value) => value.trim()),
@@ -745,6 +894,15 @@ export function ModelSettings({ onDirtyChange }: { onDirtyChange?(dirty: boolean
     setKeyForm(!offersSignIn(provider));
     setPanel({ type: 'connect', provider, connectionId });
   }
+  const manageRefreshShown =
+    panel?.type === 'manage' &&
+    Boolean(models.error) &&
+    connections.some(
+      (connection) =>
+        connection.provider === panel.provider &&
+        models.errorPath === `/api/models/connections/${connection.id}/refresh` &&
+        connection.issue?.reason === models.error,
+    );
   const panelProvider = panel && 'provider' in panel ? panel.provider : null;
   return (
     <div className="model-settings">
@@ -771,9 +929,7 @@ export function ModelSettings({ onDirtyChange }: { onDirtyChange?(dirty: boolean
       <div className="model-services">
         {providers.map((provider) => {
           const accounts = connections.filter((connection) => connection.provider === provider);
-          const attention = accounts.some(
-            (connection) => connection.status !== 'connected' || connection.issue,
-          );
+          const attention = accounts.some(connectionNeedsAttention);
           return (
             <div className="model-service" key={provider}>
               <ModelProviderLogo provider={provider} size={24} />
@@ -783,8 +939,13 @@ export function ModelSettings({ onDirtyChange }: { onDirtyChange?(dirty: boolean
                   {accounts.length === 1
                     ? connectionName(accounts[0]!, true)
                     : `${accounts.length} connections`}
-                  {attention ? ' · Needs attention' : ''}
                 </span>
+                {attention && (
+                  <span className="model-service-attention">
+                    <CircleAlert size={12} aria-hidden="true" />
+                    Needs attention
+                  </span>
+                )}
               </div>
               <Button
                 type="button"
@@ -840,9 +1001,11 @@ export function ModelSettings({ onDirtyChange }: { onDirtyChange?(dirty: boolean
               ? 'Add connection'
               : panel?.type === 'connect'
                 ? `Connect ${modelProviderNames[panel.provider]}`
-                : panelProvider
-                  ? modelProviderNames[panelProvider]
-                  : 'Connections'}
+                : panel?.type === 'pricing'
+                  ? 'Model pricing'
+                  : panelProvider
+                    ? modelProviderNames[panelProvider]
+                    : 'Connections'}
           </DialogTitle>
           {panel?.type === 'providers' && (
             <>
@@ -877,6 +1040,14 @@ export function ModelSettings({ onDirtyChange }: { onDirtyChange?(dirty: boolean
               </div>
             </>
           )}
+          {panel?.type === 'pricing' && (
+            <ModelPricingForm
+              key={panel.model.id}
+              panel={panel}
+              setPanel={setPanel}
+              models={models}
+            />
+          )}
           {panel?.type === 'manage' && (
             <>
               <div className="model-accounts">
@@ -894,7 +1065,7 @@ export function ModelSettings({ onDirtyChange }: { onDirtyChange?(dirty: boolean
                             {connection.managed
                               ? 'Server settings'
                               : connection.method === 'subscription'
-                                ? 'ChatGPT plan'
+                                ? modelSource(connection)
                                 : connection.method === 'oauth'
                                   ? 'Connected with sign-in'
                                   : usesServerAddress(connection.provider)
@@ -921,6 +1092,12 @@ export function ModelSettings({ onDirtyChange }: { onDirtyChange?(dirty: boolean
                                 </span>
                               );
                             })()}
+                          {connection.managed && (
+                            <span className="model-connection-meta">
+                              To remove it, delete <code>{serverSetting(connection.provider)}</code>{' '}
+                              from the server settings, then apply the change.
+                            </span>
+                          )}
                           {data.selection?.connectionId === connection.id && (
                             <span className="model-connection-meta model-connection-selected">
                               Current model:{' '}
@@ -939,6 +1116,34 @@ export function ModelSettings({ onDirtyChange }: { onDirtyChange?(dirty: boolean
                             manageConnections={false}
                           />
                         )}
+                        {connection.provider === 'compatible' &&
+                          connection.status === 'connected' &&
+                          connection.models.length > 0 && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              disabled={busy}
+                              onClick={() => {
+                                models.setError('');
+                                const selected =
+                                  data.selection?.connectionId === connection.id
+                                    ? connection.models.find(
+                                        (item) => item.id === data.selection?.modelId,
+                                      )
+                                    : undefined;
+                                setPanel({
+                                  type: 'pricing',
+                                  provider: 'compatible',
+                                  connection,
+                                  model: selected ?? connection.models[0]!,
+                                  dirty: false,
+                                });
+                              }}
+                            >
+                              Pricing
+                            </Button>
+                          )}
                         {connection.status === 'reconnect' && !connection.managed && (
                           <Button
                             type="button"
@@ -1193,14 +1398,16 @@ export function ModelSettings({ onDirtyChange }: { onDirtyChange?(dirty: boolean
               )}
             </div>
           )}
-          {models.error && !(panel?.type === 'connect' && keyForm && !flow.signIn && keyError) && (
-            <Notice>{models.error}</Notice>
-          )}
+          {models.error &&
+            !(panel?.type === 'connect' && keyForm && !flow.signIn && keyError) &&
+            !manageRefreshShown && <Notice>{models.error}</Notice>}
         </DialogContent>
       </Dialog>
       <AlertDialog open={discard} onOpenChange={setDiscard}>
         <DialogContent aria-describedby={`${keyErrorId}-discard`} className="model-discard-dialog">
-          <DialogTitle>Discard connection details?</DialogTitle>
+          <DialogTitle>
+            {panel?.type === 'pricing' ? 'Discard pricing changes?' : 'Discard connection details?'}
+          </DialogTitle>
           <p id={`${keyErrorId}-discard`} className="model-intro">
             These details haven’t been saved.
           </p>
@@ -1231,7 +1438,7 @@ function tokenPrice(pricing: ModelChoice['pricing']) {
     ? 'Price varies'
     : !pricing
       ? 'Price unavailable'
-      : pricing.input === 0 && pricing.output === 0
+      : pricing.input === 0 && pricing.output === 0 && !pricing.cacheRead && !pricing.cacheWrite
         ? 'Free tokens'
         : `${modelPrice.format(pricing.input)} in · ${modelPrice.format(pricing.output)} out / 1M`;
 }
@@ -1400,13 +1607,17 @@ export function ModelPicker({
     );
     canChoose ? setOpen(true) : setManage(true);
   };
-  const triggerLabel = target
-    ? `${target.title}: ${model ? `${model.name}, ${sourceDescription}` : 'not available'}`
-    : model
-      ? `Choose model: ${model.name}, ${sourceDescription}`
+  const modelLabel = model ? `${model.name}, ${sourceDescription}` : 'not available';
+  const triggerLabel = [
+    label && label !== model?.name ? label : undefined,
+    target || model
+      ? `${target?.title ?? 'Choose model'}: ${modelLabel}`
       : canChoose
         ? 'Choose a model'
-        : 'Connect a model';
+        : 'Connect a model',
+  ]
+    .filter(Boolean)
+    .join(', ');
   const triggerTitle = model
     ? `${model.name} · ${sourceDescription}${model.audio ? ` · ${model.textModelName ? `Text support: ${model.textModelName}` : 'Text model unavailable'}` : ''}`
     : undefined;
@@ -1588,7 +1799,7 @@ export function ModelPicker({
                       {group.map(({ item, key, recommended }) => {
                         const price = pricedUsage
                           ? workPrice(usage, item)
-                          : target || listsPrices(source.provider)
+                          : target || item.ownerPricing || listsPrices(source.provider)
                             ? tokenPrice(item.pricing)
                             : null;
                         return (

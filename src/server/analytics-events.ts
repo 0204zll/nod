@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { scheduleDefaultKeys } from '../shared/morning-brief.ts';
 import { modelProviders } from '../shared/models.ts';
+import { botOpenSources } from '../shared/bots.ts';
 import { messageFailures } from '../ports/agent.ts';
 
 export const analyticsVersion = z
@@ -103,6 +104,12 @@ export const skillRefusals = [
 export type SkillRefusal = (typeof skillRefusals)[number];
 const skillType = z.enum(['learned', 'added']);
 const skillSource = z.enum(['paste', 'file', 'link', 'chat', 'nod']);
+const skillChat = z.enum(['nod', 'bot']);
+const botActor = z.enum(['user', 'agent']);
+const botSetup = {
+  job: z.boolean(),
+  instructions: z.enum(['none', 'short', 'long']),
+};
 const analyticsModel = z.string().regex(/^[a-z0-9][a-z0-9._:/-]{0,119}$/);
 export const modelSignInReasons = [
   'callback_server_failed',
@@ -123,6 +130,7 @@ const turnProperties = z.object({
   background: z.boolean(),
   work_type: z.enum(['immediate', 'scheduled', 'background']),
   owner_requested: z.boolean(),
+  chat: skillChat.optional(),
   provider: analyticsModelProvider.optional(),
   model: analyticsModel.optional(),
   task_taxonomy_version: z.literal(1).optional(),
@@ -206,6 +214,7 @@ export const analyticsEvent = z.discriminatedUnion('event', [
               'facts',
               'compare',
               'draft',
+              'pass',
             ]),
             count: z.literal(1),
           })
@@ -238,6 +247,26 @@ export const analyticsEvent = z.discriminatedUnion('event', [
   z.object({ event: z.literal('conversation_reset') }).strict(),
   z.object({ event: z.literal('chat_stopped') }).strict(),
   z.object({ event: z.literal('task_stopped') }).strict(),
+  z
+    .object({
+      event: z.literal('bot_created'),
+      properties: z
+        .object({ source: z.enum([...botOpenSources, 'chat']).optional(), ...botSetup })
+        .strict(),
+    })
+    .strict(),
+  z
+    .object({
+      event: z.literal('bot_deleted'),
+      properties: z
+        .object({
+          actor: botActor,
+          age: z.enum(['under_hour', 'under_day', 'under_week', 'week_or_more']),
+          turns: z.enum(['none', 'one_to_two', 'three_to_nine', 'ten_or_more']),
+        })
+        .strict(),
+    })
+    .strict(),
   z
     .object({
       event: z.literal('task_finished'),
@@ -306,7 +335,14 @@ export const analyticsEvent = z.discriminatedUnion('event', [
             .optional(),
           waiting_reason: z.enum(['question', 'approval', 'credentials']).optional(),
           failure_reason: z
-            .enum(['spending_limit', 'model', 'offline', 'connection_service', 'unknown'])
+            .enum([
+              'spending_limit',
+              'preparation_limit',
+              'model',
+              'offline',
+              'connection_service',
+              'unknown',
+            ])
             .optional(),
           failure_class: z
             .enum([
@@ -538,14 +574,26 @@ export const analyticsEvent = z.discriminatedUnion('event', [
           actor: z.enum(['owner', 'agent', 'background']),
           skill_type: skillType.optional(),
           skill_source: skillSource.optional(),
+          skill_change: z.enum(['new', 'update']).optional(),
+          chat: skillChat.optional(),
         })
         .strict()
         .refine(
-          ({ kind, skill_type, skill_source }) =>
+          ({ kind, skill_type, skill_source, skill_change, chat }) =>
             (kind === 'skill' || skill_type === undefined) &&
-            (skill_type === 'added' || skill_source === undefined),
-          { message: 'Only a skill has a type, and only an added skill has a source.' },
+            (skill_type === 'added' || skill_source === undefined) &&
+            (skill_type === 'learned' || (skill_change === undefined && chat === undefined)),
+          {
+            message:
+              'Only a skill has a type, only an added skill has a source, and only a learned skill has a change and a chat.',
+          },
         ),
+    })
+    .strict(),
+  z
+    .object({
+      event: z.literal('skill_read'),
+      properties: z.object({ skill_type: skillType, chat: skillChat }).strict(),
     })
     .strict(),
   z

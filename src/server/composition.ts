@@ -208,6 +208,7 @@ import { createOnboardingProfile } from './onboarding-profile.ts';
 import { createMemoryLearning, initializeMemoryLearning } from './memory-learning.ts';
 import { createProcedureCurator } from './procedure-curator.ts';
 import { createScheduleIdeas } from './schedule-ideas.ts';
+import { createBotThemes } from './bot-themes.ts';
 import { createMemoryService, importMemoryFile } from './memory.ts';
 import { createMemoryRecall } from './memory-recall.ts';
 import { createLearnedSkills } from './learned-skills.ts';
@@ -223,10 +224,12 @@ import {
   reactToAssistantMessage,
   resumeAfterConnection,
   resumeAfterPayment,
+  runningTurnFence,
   startThreadWorkers,
   stopSignal,
   stopThreadWorkers,
   sweepTurns,
+  turnStreamedReply,
   withTurnLock,
   workOrigin,
   type TurnRef,
@@ -727,6 +730,7 @@ export function createDefaultAdapters(
     models,
     agent: lazyPiAgent({
       resolve: (choice) => models.candidates(choice),
+      resolveLight: (choice) => models.resolveClassification(false, choice),
       provider,
       model,
       sessionRoot: join(dataRoot, 'sessions'),
@@ -777,7 +781,19 @@ export function createDefaultAdapters(
       get provider() {
         return models.current.provider;
       },
-      resolve: () => models.candidates(undefined, true),
+      resolve: async () => {
+        const light = await models.resolveClassification();
+        const backups = await models.candidates(undefined, true);
+        if (!light) return backups;
+        return [
+          light,
+          ...backups.filter(
+            (candidate) =>
+              candidate.connectionId !== light.connectionId ||
+              candidate.definition.choice.id !== light.definition.choice.id,
+          ),
+        ];
+      },
       configured: () => models.configured,
       traces,
     }),
@@ -858,7 +874,7 @@ export function createDefaultAdapters(
   };
 }
 
-function appReadRefusal(error: unknown): { coded: boolean } | undefined {
+function appReadRefusal(error: unknown): { coded: boolean; status: 429 | 503 } | undefined {
   const refusal = z
     .object({
       upstreamStatus: z.number().optional(),
@@ -869,7 +885,7 @@ function appReadRefusal(error: unknown): { coded: boolean } | undefined {
   if (!refusal.success) return undefined;
   const status = refusal.data.upstreamStatus ?? refusal.data.status;
   if (status !== 429 && status !== 503) return undefined;
-  return { coded: connectionCode(refusal.data.code) !== undefined };
+  return { coded: connectionCode(refusal.data.code) !== undefined, status };
 }
 
 const devTools = developmentMode && !desktopMode;
@@ -1067,7 +1083,7 @@ async function initializeApplication(
     pricingThresholds: () => adapters.models?.pricingThresholds() ?? [],
   });
   await ledger.initialize();
-  adapters.models?.setRequestBudget?.(ledger.reserve);
+  adapters.models?.setRequestBudget?.(ledger.reserve, () => void ledger.clearPreparationDecline());
   const { computer, workspace } = adapters;
   const curator = ledger.curator(memoryCurator);
   const taskClassification = createTaskClassification({
@@ -1461,9 +1477,26 @@ async function initializeApplication(
       : {}),
   });
   await tasks.initialize();
+  const botThemes = createBotThemes({
+    pool,
+    ownerId,
+    curator,
+    memory: () => memory.load(),
+    limitReached: async () => Boolean(await ledger.reachedLimit()),
+    allowed: () =>
+      adapters.models
+        ? adapters.models.automaticRequestsAllowed({ kind: 'background' }, true)
+        : Promise.resolve(true),
+    signal: closing.signal,
+    run: (work) => analytics.withSystemWork(ownerId, 'bot_themes', work),
+  });
   const bots = createBots({
     pool,
     ownerId,
+    analytics: captureAnalytics,
+    offerThemes: (id) => {
+      void admission.run(() => botThemes.offer(id));
+    },
     nodModel: () => adapters.models?.view().selection ?? null,
     clearBrowser: (id) => adapters.computer.clear(id),
     removeSchedule: (id) => personal.removeSchedule(id),
@@ -1623,8 +1656,9 @@ async function initializeApplication(
     trash: adapters.trash,
     available: Boolean(adapters.trash),
   });
-  const preparationBlocked = async () => {
-    if ((await ledger.preparationLimit()).reached)
+  const preparationBlocked = async (checkIns = false) => {
+    const limit = await ledger.preparationLimit();
+    if (checkIns ? limit.reached : limit.exhausted)
       return 'the monthly preparation allowance is reached';
     const unpriced = adapters.models?.unpricedPreparationModel();
     if (unpriced) return `${unpriced} has no price, so the preparation allowance cannot bound it`;
@@ -1880,7 +1914,7 @@ async function initializeApplication(
             return withTurnLock(
               turnLock,
               async (locked) => {
-                await bots.remove(locked, thread.id, id);
+                await bots.remove(locked, thread.id, id, 'agent');
                 afterCommit(locked, refresh);
                 return { id, name: bot.name, deleted: true };
               },
@@ -1899,7 +1933,7 @@ async function initializeApplication(
                   turnLock,
                   async (locked) => {
                     if (action === 'NOD_bot_create') {
-                      const id = await bots.create(locked, botCreate.parse(args));
+                      const id = await bots.create(locked, botCreate.parse(args), 'chat');
                       afterCommit(locked, refresh);
                       return { id, name: (await bots.get(locked, id)).name };
                     }
@@ -2015,7 +2049,7 @@ async function initializeApplication(
                                       name,
                                       file.bytes,
                                     );
-                                    return name;
+                                    return `/workspace/${provenance.threadId}/${name}`;
                                   })
                                 ).value,
                                 mailCheck,
@@ -2101,7 +2135,7 @@ async function initializeApplication(
       );
       return accounts.filter((account) => account !== undefined);
     },
-    search: async (account: AppAccount, query: string, signal: AbortSignal) => {
+    search: async (account: AppAccount, query: string, signal: AbortSignal, discovery = false) => {
       signal.throwIfAborted();
       if ((await integrations.binding(account.connectionId)) !== account.binding)
         throw new Error('This connected account changed.');
@@ -2113,6 +2147,7 @@ async function initializeApplication(
         signal,
         undefined,
         'background',
+        discovery,
       );
     },
     read: async (
@@ -2177,6 +2212,7 @@ async function initializeApplication(
           account,
           `${account.name} recent activity messages events tasks projects documents`,
           signal,
+          true,
         ),
     },
     telegram: async () =>
@@ -2339,7 +2375,20 @@ async function initializeApplication(
             : `\nReply with only JSON with one property, ${JSON.stringify(question.name)}. Its value must be one of: ${values}.`;
       }
       return trustCurator.configured
-        ? trustCurator.curate({ task: 'review', instructions, input, responseSchema }, signal)
+        ? trustCurator.curate(
+            {
+              task: 'review',
+              instructions,
+              input,
+              responseSchema,
+              varies: !question
+                ? 'action'
+                : question.name === 'readOnly'
+                  ? 'action.arguments'
+                  : undefined,
+            },
+            signal,
+          )
         : undefined;
     },
     ...(adapters.trustModel === 'decision' && adapters.trustDecisions
@@ -2365,7 +2414,7 @@ async function initializeApplication(
     curator: adapters.classificationCurator && ledger.curator(adapters.classificationCurator),
     analytics: captureAnalytics,
     modelAvailable: async () =>
-      !(await preparationBlocked()) &&
+      !(await preparationBlocked(true)) &&
       (adapters.models
         ? await adapters.models.automaticRequestsAllowed({ kind: 'background' }, true)
         : adapters.model.configured),
@@ -2917,8 +2966,6 @@ async function initializeApplication(
           ) {
             await personal.assertOwnTarget(action, args, turn.turnId);
           }
-          if ((action === 'skill_save' || action === 'skill_patch') && turn.chat)
-            throw new Error('Only Nod saves and changes skills. Use the skills you have.');
           if (action === 'memory_learn') {
             await admit?.(false);
             const origin = await turnOrigin(turn.turnId);
@@ -3038,18 +3085,23 @@ async function initializeApplication(
         const origin = await turnOrigin(turn.turnId);
         const readWork = origin?.source === 'user' ? 'read' : 'background';
         const scheduled = origin?.source === 'schedule';
-        const confirmScheduledReadRetryIsReadOnly = async (
+        const confirmReadRetryIsReadOnly = async (
           input: Record<string, unknown>,
           signal: AbortSignal,
+          requireSchema: boolean,
         ) => {
           if (action === 'SEARCH_TOOLS') return true;
+          const schema = integrations.toolSchema(action);
+          if (requireSchema && (!schema || Object.keys(schema).length === 0)) return false;
           try {
-            return await trust.readOnly(action, input, {}, signal);
+            return await trust.readOnly(action, input, schema ?? {}, signal);
           } catch (error) {
             if (signal.aborted) throw error;
             return false;
           }
         };
+        const turnAlreadyCommitted = async () =>
+          turnStreamedReply(turn.turnId) || (await turnStartedSideEffect(turn.turnId));
         const executeApp = async (
           input: Record<string, unknown>,
           binding: string | undefined,
@@ -3066,20 +3118,67 @@ async function initializeApplication(
               work,
             );
           } catch (error) {
+            const interactiveRefusal =
+              work === 'read' && action !== 'SEARCH_TOOLS' ? appReadRefusal(error) : undefined;
+            if (
+              interactiveRefusal &&
+              !interactiveRefusal.coded &&
+              !hasWorkspaceFiles(input) &&
+              !adapters.integrations.connectionBackoff?.() &&
+              !(await turnAlreadyCommitted()) &&
+              (await confirmReadRetryIsReadOnly(input, options.signal, true))
+            ) {
+              const retryMs = adapters.scheduledReadRetryDelayMs?.() ?? 350;
+              await awaitScheduledReadRetry(Math.min(retryMs, 2000), options.signal);
+              const fenceToken = runningTurnFence(turn.turnId);
+              if (fenceToken === undefined) throw error;
+              const verifyBeforeRetryDispatch = async () => {
+                if (adapters.integrations.connectionBackoff?.()) throw error;
+                await withTurnLock(
+                  { turnId: turn.turnId, signal: options.signal, fenceToken },
+                  async () => {
+                    if (await turnAlreadyCommitted()) throw error;
+                  },
+                );
+              };
+              await verifyBeforeRetryDispatch();
+              return integrations.execute(
+                ownerId,
+                action,
+                input,
+                turn,
+                options.signal,
+                binding,
+                work,
+                false,
+                verifyBeforeRetryDispatch,
+              );
+            }
             const refusal = scheduled && work === 'background' ? appReadRefusal(error) : undefined;
             if (!refusal) throw error;
             const unresolved = new ScheduledAppReadError(safeIntegrationFailure(error));
             if (
               !refusal.coded ||
-              (await turnStartedSideEffect(turn.turnId)) ||
-              !(await confirmScheduledReadRetryIsReadOnly(input, options.signal))
+              hasWorkspaceFiles(input) ||
+              (await turnAlreadyCommitted()) ||
+              !(await confirmReadRetryIsReadOnly(input, options.signal, false))
             )
               throw unresolved;
             await awaitScheduledReadRetry(
               adapters.scheduledReadRetryDelayMs?.() ?? randomScheduledReadRetryDelayMs(),
               options.signal,
             );
-            if (await turnStartedSideEffect(turn.turnId)) throw unresolved;
+            const scheduledFence = runningTurnFence(turn.turnId);
+            const verifyBeforeScheduledRetry = async () => {
+              if (scheduledFence === undefined) throw unresolved;
+              await withTurnLock(
+                { turnId: turn.turnId, signal: options.signal, fenceToken: scheduledFence },
+                async () => {
+                  if (await turnAlreadyCommitted()) throw unresolved;
+                },
+              );
+            };
+            await verifyBeforeScheduledRetry();
             try {
               return await integrations.execute(
                 ownerId,
@@ -3089,6 +3188,8 @@ async function initializeApplication(
                 options.signal,
                 binding,
                 'read',
+                false,
+                verifyBeforeScheduledRetry,
               );
             } catch (retried) {
               throw appReadRefusal(retried)
@@ -3140,12 +3241,31 @@ async function initializeApplication(
             : integrations.prepare(ownerId, action, args);
         };
         const resolved =
-          isLocalFilesAction(action) || action === 'CONNECTED_HTTP' ? await prepare() : undefined;
-        const http =
-          action === 'CONNECTED_HTTP'
+          isLocalFilesAction(action) ||
+          action === 'CONNECTED_HTTP' ||
+          action === 'CONNECTED_MCP_CALL'
+            ? await prepare()
+            : undefined;
+        const connectedDetails =
+          action === 'CONNECTED_HTTP' || action === 'CONNECTED_MCP_CALL'
             ? await discovered.approvalDetails(action, resolved!, options.signal)
             : undefined;
-        const verdict = await trust.check(turn, action, resolved ?? args, options.signal);
+        const rawTrustArgs = resolved ?? args;
+        const {
+          account: _account,
+          request: _request,
+          mcpTool: _mcpTool,
+          ...cleanTrustArgs
+        } = rawTrustArgs;
+        const trustArgs = connectedDetails
+          ? {
+              ...cleanTrustArgs,
+              account: connectedDetails.account,
+              ...('request' in connectedDetails ? { request: connectedDetails.request } : {}),
+              ...('tool' in connectedDetails ? { mcpTool: connectedDetails.tool } : {}),
+            }
+          : rawTrustArgs;
+        const verdict = await trust.check(turn, action, trustArgs, options.signal);
         const prepared = resolved ?? (await prepare());
         const confirmationSession = approvalTargets.createConfirmationSession({
           turn,
@@ -3154,7 +3274,7 @@ async function initializeApplication(
           verdict,
           readWork,
           signal: options.signal,
-          httpDetails: http,
+          httpDetails: connectedDetails,
         });
         const result = await approvals.request(turn, action, prepared, {
           allowed: !verdict.confirm,
@@ -3207,7 +3327,36 @@ async function initializeApplication(
       await onboardingSuggestions.complete((await ownerNames().catch(() => []))[0]);
     }
   };
+  const developerIds = desktopMode ? new Set<string>() : new Set([ownerId]);
+  const turnTraceIds = devTools ? developerIds : new Set<string>();
+  const accountSession = createAccountSession({
+    analytics,
+    model: () => adapters.model,
+    accounts: localAccounts,
+    localUser: { id: ownerId, name: 'You', email: null, avatarUrl: null },
+    developerIds,
+    turnTraceIds,
+    start: welcome,
+    onboardingMissing: async () => (adapters.model.configured ? null : 'brain'),
+    traces: adapters.traces?.available ?? false,
+    onTraces: (enabled) => adapters.traces?.configure({ enabled }),
+    updatesEmail: onboardingProfile.available,
+    usageContext: async () => {
+      const count = async (sql: string) =>
+        (await pool.query<{ n: number }>(sql, [ownerId])).rows[0]?.n ?? 0;
+      const [connectedApps, schedules, completedTasks, connectedChannels] = await Promise.all([
+        count(
+          'SELECT count(DISTINCT slug)::int AS n FROM app_connections WHERE owner_id=$1 AND account_id IS NOT NULL AND NOT revoked AND account_active',
+        ),
+        count('SELECT count(*)::int AS n FROM schedules WHERE owner_id=$1 AND enabled'),
+        count("SELECT count(*)::int AS n FROM tasks WHERE owner_id=$1 AND state='done'"),
+        count('SELECT count(*)::int AS n FROM channel_settings WHERE owner_id=$1 AND enabled'),
+      ]);
+      return { connectedApps, schedules, completedTasks, connectedChannels };
+    },
+  });
   const app = await createApp({
+    accountSession,
     failureLog: diagnostics.failure,
     rateLimit: options.rateLimit,
     analytics: captureAnalytics,
@@ -3286,39 +3435,11 @@ async function initializeApplication(
     analytics: captureAnalytics,
   });
   registerPrivacyNotice(app, privacyNotice);
-  const developerIds = desktopMode ? new Set<string>() : new Set([ownerId]);
-  const turnTraceIds = devTools ? developerIds : new Set<string>();
   if (turnTraceIds.has(ownerId)) {
     const turnTraces = createTurnTraces({ pool, ownerId });
     turnTraces.registerRoutes(app);
     adapters.traces?.configure({ capture: turnTraces.record });
   }
-  createAccountSession({
-    analytics,
-    model: () => adapters.model,
-    accounts: localAccounts,
-    localUser: { id: ownerId, name: 'You', email: null, avatarUrl: null },
-    developerIds,
-    turnTraceIds,
-    start: welcome,
-    onboardingMissing: async () => (adapters.model.configured ? null : 'brain'),
-    traces: adapters.traces?.available ?? false,
-    onTraces: (enabled) => adapters.traces?.configure({ enabled }),
-    updatesEmail: onboardingProfile.available,
-    usageContext: async () => {
-      const count = async (sql: string) =>
-        (await pool.query<{ n: number }>(sql, [ownerId])).rows[0]?.n ?? 0;
-      const [connectedApps, schedules, completedTasks, connectedChannels] = await Promise.all([
-        count(
-          'SELECT count(DISTINCT slug)::int AS n FROM app_connections WHERE owner_id=$1 AND account_id IS NOT NULL AND NOT revoked AND account_active',
-        ),
-        count('SELECT count(*)::int AS n FROM schedules WHERE owner_id=$1 AND enabled'),
-        count("SELECT count(*)::int AS n FROM tasks WHERE owner_id=$1 AND state='done'"),
-        count('SELECT count(*)::int AS n FROM channel_settings WHERE owner_id=$1 AND enabled'),
-      ]);
-      return { connectedApps, schedules, completedTasks, connectedChannels };
-    },
-  }).register(app);
   ledger.registerRoutes(app);
   activityLog.registerRoutes(app);
   registerSpeechSettings(app, {

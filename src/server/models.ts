@@ -101,8 +101,41 @@ const modelRates = z.object({
   tiers: z.array(z.object({ ...rates, inputTokensAbove: z.number().nonnegative() })).optional(),
 });
 
+const rate = z.number().nonnegative().max(1_000_000);
+const pricingInput = z.strictObject({
+  modelId: z.string().min(1).max(200),
+  pricing: z
+    .union([
+      z.literal('free'),
+      z.strictObject({ input: rate, output: rate, cacheRead: rate, cacheWrite: rate }),
+    ])
+    .nullable(),
+});
+
+function applyPricing(model: ModelDefinition, pricing: ModelChoice['ownerPricing']) {
+  if (pricing) model.choice.ownerPricing = pricing;
+  else delete model.choice.ownerPricing;
+  model.spec.cost =
+    typeof pricing === 'object' ? pricing : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+}
+
+function keepPricing(previous: ModelRecord | undefined, models: ModelDefinition[]) {
+  if (previous?.provider !== 'compatible') return models;
+  const overrides = new Map(
+    previous.models
+      .filter((model) => model.choice.ownerPricing)
+      .map((model) => [model.choice.id, model]),
+  );
+  for (const model of models) {
+    const old = overrides.get(model.choice.id);
+    if (old && old.spec.baseUrl === model.spec.baseUrl)
+      applyPricing(model, old.choice.ownerPricing);
+  }
+  return models;
+}
+
 function modelPricing(model: ModelDefinition): ModelChoice['pricing'] {
-  if (model.spec.provider === 'compatible') return undefined;
+  if (model.spec.provider === 'compatible' && !model.choice.ownerPricing) return undefined;
   if (model.choice.id === 'openrouter/auto') return 'variable';
   const cost = modelRates.safeParse(model.spec.cost).data;
   if (!cost || (model.spec.provider === 'bifrost' && !cost.output)) return undefined;
@@ -364,6 +397,7 @@ export function createModelService(options: {
   });
   let analytics: CaptureAnalytics | undefined;
   let requestBudget: ModelAccess['reserve'];
+  let onModelChoiceChanged: (() => void) | undefined;
   const reserve: NonNullable<ModelAccess['reserve']> = async (maximumUsd) => {
     if (!requestBudget) throw new Error('The model request budget is not configured.');
     return requestBudget(maximumUsd);
@@ -411,6 +445,7 @@ export function createModelService(options: {
   let checked: string | undefined;
   let pendingCheck: Promise<unknown> | undefined;
   let checkIssue: ModelIssue | undefined;
+  const managedIssues = new Map<ModelProvider, ModelIssue>();
   let checkAlternative: ModelSelection | undefined;
   let initialized = false;
   let selection: ModelSelection | null = null;
@@ -486,6 +521,8 @@ export function createModelService(options: {
       const value = row.managed ? options.bootstrap?.credentials[row.provider] : saved;
       const tag = credentialTag(value);
       const failed = failures(row, tag).sort(([, a], [, b]) => b.retryAt - a.retryAt);
+      const managedIssue =
+        row.managed && row.status !== 'connected' ? managedIssues.get(row.provider) : undefined;
       return {
         ...row,
         credentialTag: tag,
@@ -498,16 +535,30 @@ export function createModelService(options: {
           : {}),
         ...(failed.length
           ? {
-              issue: { reason: failed[0]![1].reason },
               issues: Object.fromEntries(failed.map(([id, item]) => [id, { reason: item.reason }])),
               retry: Object.fromEntries(failed.map(([id, item]) => [id, item.retryAt])),
             }
           : {}),
+        ...(managedIssue
+          ? { issue: managedIssue }
+          : failed.length
+            ? { issue: { reason: failed[0]![1].reason } }
+            : {}),
       };
     });
+    const previousSelection = selection;
+    const previousRoutes = routes;
     selection = state.selection;
     routes = state.routes;
     backups = state.backups;
+    if (
+      initialized &&
+      (previousSelection?.connectionId !== selection?.connectionId ||
+        previousSelection?.modelId !== selection?.modelId ||
+        previousSelection?.effort !== selection?.effort ||
+        JSON.stringify(previousRoutes) !== JSON.stringify(routes))
+    )
+      onModelChoiceChanged?.();
     checkSelection(state);
     options.changed?.();
   }
@@ -722,8 +773,9 @@ export function createModelService(options: {
       return [{ row, definition, item }];
     });
   }
-  function classificationModel(otherConnections = false) {
-    const selected = selection && { ...selection };
+  function classificationModel(otherConnections = false, choice?: ModelSelection | null) {
+    const base = choice ?? selection;
+    const selected = base && { ...base };
     const current = rows.find((row) => row.id === selected?.connectionId);
     const main = current?.models.find((model) => model.choice.id === selected?.modelId);
     const price = main && modelPricing(main);
@@ -810,7 +862,8 @@ export function createModelService(options: {
       for (const auxiliary of [false, true]) {
         const { definition, companion } = chosen(auxiliary, background);
         const target = companion ?? definition;
-        if (!boundedPrice(modelPricing(target))) return target.choice.name;
+        if (!boundedPrice(modelPricing(target), target.choice.ownerPricing === 'free'))
+          return target.choice.name;
       }
     } catch {
       return;
@@ -1027,7 +1080,7 @@ export function createModelService(options: {
         provider,
         method,
         label: connectionLabel(provider, method, value),
-        models: working ? previous.models : definitions,
+        models: working ? previous.models : keepPricing(previous, definitions),
         managed,
         status: working ? 'connected' : status,
         requestFailures: previous?.requestFailures,
@@ -1089,28 +1142,38 @@ export function createModelService(options: {
     const value = credential(snapshot);
     if (!value) throw new ConnectionError('This model connection is unavailable.');
     const previous = JSON.stringify(snapshot);
-    const definitions = await catalog(snapshot.provider, snapshot.method, value, () =>
-      needsReconnect(id, snapshot),
-    );
-    if (!definitions.length && !modelProviderInfo[snapshot.provider].speechOnly)
-      throw new ConnectionError('This connection has no supported models.');
+    let definitions: ModelDefinition[];
+    try {
+      definitions = await catalog(snapshot.provider, snapshot.method, value, () =>
+        needsReconnect(id, snapshot),
+      );
+      if (!definitions.length && !modelProviderInfo[snapshot.provider].speechOnly)
+        throw new ConnectionError('This connection has no supported models.');
+    } catch (error) {
+      if (snapshot.managed && snapshot.status !== 'connected' && error instanceof ConnectionError) {
+        managedIssues.set(snapshot.provider, { reason: error.message });
+        await reload();
+      }
+      throw error;
+    }
     await store.change((state) => {
       const row = state.connections.find((item) => item.id === id);
       if (!row || JSON.stringify(row) !== previous)
         throw new ConnectionError('This model connection changed. Refresh its models again.');
       signal?.throwIfAborted();
-      row.models = definitions;
+      row.models = keepPricing(row, definitions);
       row.status = 'connected';
       row.label = connectionLabel(row.provider, row.method, value);
       selectDefault(state, row);
     }, signal);
+    if (snapshot.managed) managedIssues.delete(snapshot.provider);
     await reload();
   }
   async function refreshCatalog(id: string) {
     const row = rows.find((row) => row.id === id);
     if (!row) throw new ConnectionError('This model connection is unavailable.');
     if (!row.managed) await read(id);
-    await updateCatalog(id);
+    return updateCatalog(id);
   }
   function signInStatus(state: string) {
     const attempt = attempts.get(state);
@@ -1591,13 +1654,21 @@ export function createModelService(options: {
         if (!value) continue;
         const existing = rows.find((row) => row.provider === provider && row.managed);
         let definitions: ModelDefinition[] | undefined;
+        let reason: string | undefined;
         try {
           definitions = await catalog(provider as ModelProvider, 'api_key', value);
-        } catch {}
+        } catch (error) {
+          reason = error instanceof Error ? error.message : String(error);
+        }
         const connected =
           definitions !== undefined &&
           (definitions.length > 0 ||
             modelProviderInfo[provider as ModelProvider].speechOnly === true);
+        if (connected) managedIssues.delete(provider as ModelProvider);
+        else
+          managedIssues.set(provider as ModelProvider, {
+            reason: reason ?? 'This connection has no supported models.',
+          });
         await save(
           provider as ModelProvider,
           'api_key',
@@ -1754,6 +1825,24 @@ export function createModelService(options: {
       });
     },
     refreshCatalog,
+    async setModelPricing(
+      id: string,
+      modelId: string,
+      pricing: z.infer<typeof pricingInput>['pricing'],
+    ) {
+      if (pricing && pricing !== 'free' && !boundedPrice(pricing))
+        throw new ConnectionError('Enter a positive rate or choose Free / included.');
+      await store.change((state) => {
+        const row = state.connections.find((item) => item.id === id);
+        const model = row?.models.find((item) => item.choice.id === modelId);
+        if (row?.provider !== 'compatible' || row.status !== 'connected' || !model)
+          throw new ConnectionError(
+            'This OpenAI-compatible model is unavailable. Refresh its models.',
+          );
+        applyPricing(model, pricing ?? undefined);
+      });
+      await reload();
+    },
     hasApiKey(provider: ModelProvider) {
       return Boolean(apiKeyConnection(provider));
     },
@@ -1784,8 +1873,11 @@ export function createModelService(options: {
     hasClassificationModel(otherConnections = false) {
       return Boolean(classificationModel(otherConnections));
     },
-    async resolveClassification(otherConnections = false): Promise<ModelAccess | undefined> {
-      const candidate = classificationModel(otherConnections);
+    async resolveClassification(
+      otherConnections = false,
+      choice?: ModelSelection | null,
+    ): Promise<ModelAccess | undefined> {
+      const candidate = classificationModel(otherConnections, choice);
       if (!candidate) return undefined;
       const { row, definition } = candidate;
       return {
@@ -1798,8 +1890,9 @@ export function createModelService(options: {
       };
     },
     reserve,
-    setRequestBudget(reserve: NonNullable<ModelAccess['reserve']>) {
+    setRequestBudget(reserve: NonNullable<ModelAccess['reserve']>, onChoiceChanged?: () => void) {
       requestBudget = reserve;
+      onModelChoiceChanged = onChoiceChanged;
     },
     setSelectionCheck(
       check: (model?: ModelSelection) => Promise<unknown>,
@@ -1900,6 +1993,14 @@ export function createModelService(options: {
           '/api/models/connections/:id',
           async (request) => {
             await service.remove(z.uuid().parse(request.params.id));
+            return service.view();
+          },
+        );
+        routes.put<{ Params: { id: string } }>(
+          '/api/models/connections/:id/pricing',
+          async (request) => {
+            const { modelId, pricing } = pricingInput.parse(request.body);
+            await service.setModelPricing(z.uuid().parse(request.params.id), modelId, pricing);
             return service.view();
           },
         );
