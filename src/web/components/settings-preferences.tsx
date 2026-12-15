@@ -35,7 +35,6 @@ import {
   usesTwelveHourClock,
 } from '../lib/date-format';
 
-const quietKeys = ['quietHoursEnabled', 'quietStart', 'quietEnd', 'proactivePaused'] as const;
 const clocks: Array<{ value: HourCycle; label: string }> = [
   { value: 'auto', label: 'Automatic' },
   { value: 'h12', label: '12-hour' },
@@ -423,101 +422,40 @@ export function QuietHours() {
     refresh,
   } = usePageData<AccountPreferences>('/api/preferences');
   const unpriced = usePageData<ModelsResponse>('/api/models').data?.unpricedPreparationModel;
-  const [draft, setDraft] = useState<AccountPreferences | null>(null);
-  const previous = useRef<AccountPreferences | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<Partial<AccountPreferences>>({});
   const [error, setError] = useState('');
-  const request = useRef<AbortController | null>(null);
+  const active = useRef(true);
   const id = useId();
   useEffect(() => {
-    if (!data) return;
-    const baseline = previous.current;
-    setDraft((current) =>
-      !current || !baseline
-        ? data
-        : {
-            ...data,
-            ...Object.fromEntries(
-              quietKeys
-                .filter((key) => current[key] !== baseline[key])
-                .map((key) => [key, current[key]]),
-            ),
-          },
-    );
-    previous.current = data;
-  }, [data]);
-  useEffect(() => () => request.current?.abort(), []);
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  const draft = data && { ...data, ...pending };
   const format = data ? dateFormatFrom(data) : null;
-  const changes =
-    !data || !draft || !format
-      ? []
-      : [
-          {
-            label: 'Automatic preparation',
-            before: data.proactivePaused ? 'Off' : 'On',
-            after: draft.proactivePaused ? 'Off' : 'On',
-          },
-          {
-            label: 'Quiet hours',
-            before: data.quietHoursEnabled ? 'On' : 'Off',
-            after: draft.quietHoursEnabled ? 'On' : 'Off',
-          },
-          {
-            label: 'From',
-            before: formatClockTime(data.quietStart, format),
-            after: formatClockTime(draft.quietStart, format),
-          },
-          {
-            label: 'Until',
-            before: formatClockTime(data.quietEnd, format),
-            after: formatClockTime(draft.quietEnd, format),
-          },
-        ].filter((change) => change.before !== change.after);
-  async function save() {
-    if (!data || !draft || request.current) return false;
-    const current = draft;
-    const controller = new AbortController();
-    request.current = controller;
-    setBusy(true);
+  function change(next: Partial<AccountPreferences>) {
     setError('');
-    try {
-      const saved = await savePreferences(
+    setPending((current) => ({ ...current, ...next }));
+    const settle = () =>
+      setPending((current) =>
         Object.fromEntries(
-          quietKeys.filter((key) => current[key] !== data[key]).map((key) => [key, current[key]]),
+          Object.entries(current).filter(
+            ([key, value]) => next[key as keyof AccountPreferences] !== value,
+          ),
         ),
-        controller.signal,
       );
-      if (controller.signal.aborted) return false;
-      setDraft((latest) =>
-        !latest
-          ? saved
-          : {
-              ...saved,
-              ...Object.fromEntries(
-                quietKeys
-                  .filter((key) => latest[key] !== current[key])
-                  .map((key) => [key, latest[key]]),
-              ),
-            },
-      );
-      return true;
-    } catch (cause) {
-      if (!controller.signal.aborted) setError(errorMessage(cause));
-      return false;
-    } finally {
-      if (request.current === controller) {
-        request.current = null;
-        if (!controller.signal.aborted) setBusy(false);
-      }
-    }
+    savePreferences(next).then(
+      () => {
+        if (active.current) settle();
+      },
+      (cause) => {
+        if (!active.current) return;
+        settle();
+        setError(errorMessage(cause));
+      },
+    );
   }
-  const discard = () => {
-    if (!busy) {
-      setDraft(data ?? null);
-      setError('');
-    }
-  };
-  useSettingsDraft('notifications', { changes, busy, save, discard });
   if (!data || !draft || !format)
     return loading ? (
       <Loading />
@@ -540,8 +478,7 @@ export function QuietHours() {
           <Switch
             checked={!draft.proactivePaused}
             aria-labelledby={`${id}-preparation`}
-            disabled={busy}
-            onCheckedChange={(enabled) => setDraft({ ...draft, proactivePaused: !enabled })}
+            onCheckedChange={(enabled) => change({ proactivePaused: !enabled })}
           />
         </SettingRow>
         {!draft.proactivePaused && unpriced && (
@@ -561,8 +498,7 @@ export function QuietHours() {
           <Switch
             checked={draft.quietHoursEnabled}
             aria-labelledby={`${id}-heading`}
-            disabled={busy}
-            onCheckedChange={(quietHoursEnabled) => setDraft({ ...draft, quietHoursEnabled })}
+            onCheckedChange={(quietHoursEnabled) => change({ quietHoursEnabled })}
           />
         </SettingRow>
         {draft.quietHoursEnabled && (
@@ -575,20 +511,14 @@ export function QuietHours() {
               label="From"
               format={format}
               value={draft.quietStart}
-              savedValue={data.quietStart}
-              changed={draft.quietStart !== data.quietStart}
-              disabled={busy}
-              onChange={(quietStart) => setDraft({ ...draft, quietStart })}
+              onChange={(quietStart) => change({ quietStart })}
             />
             <TimePicker
               id={`${id}-end`}
               label="Until"
               format={format}
               value={draft.quietEnd}
-              savedValue={data.quietEnd}
-              changed={draft.quietEnd !== data.quietEnd}
-              disabled={busy}
-              onChange={(quietEnd) => setDraft({ ...draft, quietEnd })}
+              onChange={(quietEnd) => change({ quietEnd })}
             />
           </div>
         )}
