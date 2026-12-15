@@ -1,4 +1,3 @@
-import './clay-avatar.css';
 import { useEffect, useRef } from 'react';
 import type { ClayAvatarConfig } from '../../shared/clay-avatar';
 import {
