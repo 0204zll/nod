@@ -116,12 +116,12 @@ const noteStages: Array<{ id: Stage; label: string; hint: string }> = [
 const skillStages: Array<{ id: Stage; label: string; hint: string }> = [
   {
     id: 'skills',
-    label: 'Skills',
+    label: 'Active',
     hint: 'How to do a task, written by Nod from what it did and read, by you, or added from another agent. Nod follows them next time.',
   },
   {
     id: 'archive',
-    label: 'Let go',
+    label: 'Disabled',
     hint: 'Skills Nod wrote that moved out when 40 were full. You can bring them back.',
   },
 ];
@@ -687,7 +687,7 @@ function ArchivedDetail({
       <div className="memory-detail-header">
         <p className="memory-status">
           <MemoryMark stage="archive" />
-          Let go
+          {noun === 'skill' ? 'Disabled' : 'Let go'}
         </p>
         <ActionMenu
           label={`Archived ${noun} options`}
@@ -1690,7 +1690,8 @@ export function Memory({
   const defaultStage: Stage | null = skillsSection ? 'skills' : null;
   const { data: view, error: loadError, loading, update } = usePageData<MemoryView>('/api/memory');
   const format = useDateFormat();
-  const [compact, panelRef, panel] = useCompact();
+  const [narrow, panelRef, panel] = useCompact();
+  const compact = narrow || skillsSection;
   const [restoredView] = useState(initialView);
   const [stage, setStage] = useState<Stage | null>(initialView?.stage ?? defaultStage);
   const [query, setQuery] = useState(initialView?.query ?? '');
@@ -1869,6 +1870,7 @@ export function Memory({
       : selection && 'skill' in selection && !skill
         ? view?.addedSkills.find((item) => item.name === selection.skill)
         : undefined;
+  const onlyActiveSkills = skillsSection && stage === 'skills' && counts.archive === 0;
   const pageMode = compact && Boolean(note || archived || skill || archivedSkill || addedSkill);
   const back = compact ? () => setChosen(null) : undefined;
   const selectionRef = useRef(selection);
@@ -2216,14 +2218,16 @@ export function Memory({
                 </Button>
               )}
             </div>
-            <Stages
-              section={section}
-              counts={counts}
-              selected={stage}
-              onSelect={filter}
-              disabled={locked}
-            />
-            {stage && (
+            {!onlyActiveSkills && (
+              <Stages
+                section={section}
+                counts={counts}
+                selected={stage}
+                onSelect={filter}
+                disabled={locked}
+              />
+            )}
+            {stage && !onlyActiveSkills && (
               <p className="memory-hint">
                 {sectionStages[section].find((item) => item.id === stage)?.hint}
               </p>
