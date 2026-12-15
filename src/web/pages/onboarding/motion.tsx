@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type HTMLAttributes, type ReactNode } from 'react';
+import { BrandMark } from '../../components/brand';
 import { ClayAvatar } from '../../components/clay-avatar';
-import { NodGlyph, prefersReducedMotion } from '../../components/motion';
+import { prefersReducedMotion } from '../../components/motion';
 import { useClayAvailable } from '../../lib/clay-avatar';
 import { defaultNodClayAvatar } from '../../../shared/clay-avatar';
 import { Button } from '../../components/ui';
@@ -99,7 +100,7 @@ function Grow({ open, children }: { open: boolean; children: ReactNode }) {
 
 function NodFace({ thinking }: { thinking: boolean }) {
   const clay = useClayAvailable();
-  if (!clay) return <NodGlyph mode={thinking ? 'thinking' : 'idle'} />;
+  if (!clay) return <BrandMark />;
   return (
     <ClayAvatar
       config={defaultNodClayAvatar}

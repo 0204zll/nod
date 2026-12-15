@@ -355,11 +355,15 @@
   font-size: 26px;
 }
 .av-nod {
-  background: var(--surface);
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
 }
 .av-nod > .brand-glyph {
-  width: 62%;
-  height: 62%;
+  width: 100%;
+  height: 100%;
 }
 .av-changed {
   animation: bot-avatar-in 280ms var(--ease-enter);
