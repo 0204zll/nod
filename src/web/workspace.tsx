@@ -122,6 +122,7 @@ export type WorkspaceProps = {
   initialFocusMessageId?: string;
   onFocusMessageHandled(): void;
   settings: ReactNode;
+  covered?: boolean;
   onReturnToMemory?(): void;
 };
 
@@ -135,6 +136,7 @@ export default function WorkspaceView({
   initialFocusMessageId,
   onFocusMessageHandled,
   settings,
+  covered = false,
   onReturnToMemory,
 }: WorkspaceProps & { appState: ReturnType<typeof useAppState> }) {
   const { state, streams, error, connected, refresh, resetConversation, persistBotStreams } =
@@ -180,8 +182,8 @@ export default function WorkspaceView({
   if (openBot) shownBot.current = openBot.id;
   const botRemoved = Boolean(state && openBotId && !openBot && shownBot.current === openBotId);
   useEffect(() => {
-    if (botRemoved) replaceNavigation('/');
-  }, [botRemoved]);
+    if (botRemoved && !covered) replaceNavigation('/');
+  }, [botRemoved, covered]);
   const chatTone = openBot ? parseClayAvatar(openBot.avatar)?.color : undefined;
   useEffect(() => {
     const changed = () => void refresh();
@@ -366,6 +368,7 @@ export default function WorkspaceView({
                           onReturnToMemory={onReturnToMemory}
                           toolbarActions={path === '/' ? mainTools : null}
                           visible={path === '/'}
+                          covered={covered}
                           readCursor={unread.cursor}
                           readUnavailable={unread.unavailable}
                           onReadLatest={unread.markRead}
@@ -407,6 +410,7 @@ export default function WorkspaceView({
                       connected={connected}
                       refresh={refresh}
                       visible
+                      covered={covered}
                       onNavigate={navigate}
                       onRead={(chatId, at) => setChatCursors(writeChatCursor(ownerId, chatId, at))}
                       onFeedback={onFeedback}

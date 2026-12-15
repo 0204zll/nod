@@ -159,6 +159,7 @@ function useCompact() {
     if (!panel || typeof ResizeObserver === 'undefined') return;
     let frame = 0;
     const observer = new ResizeObserver(([entry]) => {
+      if (!entry.contentRect.width) return;
       const next = entry.contentRect.width <= 640;
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => setCompact(next));
@@ -585,7 +586,9 @@ function NoteDetail({
           </div>
         </form>
       ) : (
-        <h4 className="memory-text">{note.text}</h4>
+        <h4 className="memory-text" tabIndex={-1}>
+          {note.text}
+        </h4>
       )}
       {mode !== 'edit' && note.expires && (
         <Button
@@ -726,13 +729,17 @@ function ArchivedDetail({
       </div>
       {'name' in item ? (
         <>
-          <h4 className="memory-text is-archived">{skillTitle(item.name)}</h4>
+          <h4 className="memory-text is-archived" tabIndex={-1}>
+            {skillTitle(item.name)}
+          </h4>
           <p className="memory-meta">Moved here when Nod had 40 skills. {item.description}</p>
           <SkillBody text={item.body} />
         </>
       ) : (
         <>
-          <h4 className="memory-text is-archived">{item.text}</h4>
+          <h4 className="memory-text is-archived" tabIndex={-1}>
+            {item.text}
+          </h4>
           <p className="memory-meta">{reasons[item.reason]}</p>
         </>
       )}
@@ -1873,6 +1880,24 @@ export function Memory({
   const onlyActiveSkills = skillsSection && stage === 'skills' && counts.archive === 0;
   const pageMode = compact && Boolean(note || archived || skill || archivedSkill || addedSkill);
   const back = compact ? () => setChosen(null) : undefined;
+  const openedRow = useRef(-1);
+  useEffect(() => {
+    if (!panel) return;
+    const frame = requestAnimationFrame(() => {
+      if (pageMode) {
+        (
+          panel.querySelector<HTMLElement>('.memory-detail .memory-text') ??
+          panel.querySelector<HTMLElement>('.memory-detail .memory-back')
+        )?.focus({ preventScroll: true });
+      } else if (openedRow.current >= 0) {
+        panel
+          .querySelectorAll<HTMLElement>('.memory-row')
+          [openedRow.current]?.focus({ preventScroll: true });
+        openedRow.current = -1;
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [pageMode, panel]);
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
   const detailDirty = useCallback((next: boolean) => {
@@ -2233,7 +2258,16 @@ export function Memory({
               </p>
             )}
             <div className={cn('memory-layout', detail && !compact && 'has-detail')}>
-              <div className="memory-list">{list}</div>
+              <div
+                className="memory-list"
+                onFocus={(event) => {
+                  openedRow.current = [
+                    ...event.currentTarget.querySelectorAll<HTMLElement>('.memory-row'),
+                  ].indexOf(event.target as HTMLElement);
+                }}
+              >
+                {list}
+              </div>
               {!compact && detail && <div className="memory-detail-column">{detail}</div>}
             </div>
           </>

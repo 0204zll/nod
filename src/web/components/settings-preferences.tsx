@@ -241,9 +241,9 @@ export function GeneralPreferences({
             className="settings-segmented"
             aria-labelledby={`${id}-theme`}
             value={theme ? [theme] : ([] as AccountTheme[])}
-            disabled={themeBusy}
+            aria-busy={themeBusy || undefined}
             onValueChange={([value]) => {
-              if (!value) return;
+              if (!value || themeBusy) return;
               setError('');
               void (desktop ? native.save({ theme: value }) : account.onTheme(value)).catch(
                 (cause) => {
@@ -423,38 +423,77 @@ export function QuietHours() {
   } = usePageData<AccountPreferences>('/api/preferences');
   const unpriced = usePageData<ModelsResponse>('/api/models').data?.unpricedPreparationModel;
   const [pending, setPending] = useState<Partial<AccountPreferences>>({});
-  const [error, setError] = useState('');
+  const [errors, setErrors] = useState<Partial<Record<keyof AccountPreferences, string>>>({});
   const active = useRef(true);
+  const sequence = useRef(0);
+  const latest = useRef<Partial<Record<keyof AccountPreferences, number>>>({});
+  const waiting = useRef(
+    new Map<
+      keyof AccountPreferences,
+      { timer: ReturnType<typeof setTimeout>; next: Partial<AccountPreferences> }
+    >(),
+  );
   const id = useId();
   useEffect(() => {
     active.current = true;
+    const timers = waiting.current;
     return () => {
       active.current = false;
+      for (const { timer, next } of timers.values()) {
+        clearTimeout(timer);
+        void savePreferences(next).catch(() => {});
+      }
+      timers.clear();
     };
   }, []);
+  useSettingsDraft('quiet-hours', {
+    changes: [],
+    busy: Object.keys(pending).length > 0,
+    save: async () => !Object.keys(pending).length,
+    discard: () => {},
+  });
   const draft = data && { ...data, ...pending };
   const format = data ? dateFormatFrom(data) : null;
-  function change(next: Partial<AccountPreferences>) {
-    setError('');
-    setPending((current) => ({ ...current, ...next }));
-    const settle = () =>
-      setPending((current) =>
-        Object.fromEntries(
-          Object.entries(current).filter(
-            ([key, value]) => next[key as keyof AccountPreferences] !== value,
-          ),
+  const error = Object.values(errors).find(Boolean) ?? '';
+  function finish(keys: Array<keyof AccountPreferences>, request: number, message: string) {
+    if (!active.current) return;
+    const current = keys.filter((key) => latest.current[key] === request);
+    if (!current.length) return;
+    setPending((values) =>
+      Object.fromEntries(
+        Object.entries(values).filter(
+          ([key]) => !current.includes(key as keyof AccountPreferences),
         ),
-      );
-    savePreferences(next).then(
-      () => {
-        if (active.current) settle();
-      },
-      (cause) => {
-        if (!active.current) return;
-        settle();
-        setError(errorMessage(cause));
-      },
+      ),
     );
+    setErrors((values) => {
+      const nextErrors = { ...values };
+      for (const key of current) {
+        if (message) nextErrors[key] = message;
+        else delete nextErrors[key];
+      }
+      return nextErrors;
+    });
+  }
+  function send(next: Partial<AccountPreferences>) {
+    const keys = Object.keys(next) as Array<keyof AccountPreferences>;
+    const request = ++sequence.current;
+    for (const key of keys) {
+      latest.current[key] = request;
+      waiting.current.delete(key);
+    }
+    savePreferences(next).then(
+      () => finish(keys, request, ''),
+      (cause) => finish(keys, request, errorMessage(cause)),
+    );
+  }
+  function change(next: Partial<AccountPreferences>, delay = 0) {
+    setPending((current) => ({ ...current, ...next }));
+    const keys = Object.keys(next) as Array<keyof AccountPreferences>;
+    for (const key of keys) clearTimeout(waiting.current.get(key)?.timer);
+    if (!delay) return send(next);
+    const timer = setTimeout(() => send(next), delay);
+    for (const key of keys) waiting.current.set(key, { timer, next });
   }
   if (!data || !draft || !format)
     return loading ? (
@@ -511,14 +550,14 @@ export function QuietHours() {
               label="From"
               format={format}
               value={draft.quietStart}
-              onChange={(quietStart) => change({ quietStart })}
+              onChange={(quietStart) => change({ quietStart }, 600)}
             />
             <TimePicker
               id={`${id}-end`}
               label="Until"
               format={format}
               value={draft.quietEnd}
-              onChange={(quietEnd) => change({ quietEnd })}
+              onChange={(quietEnd) => change({ quietEnd }, 600)}
             />
           </div>
         )}

@@ -86,8 +86,10 @@ export function VaultSurface({
           event.key === 'Escape' &&
           !event.defaultPrevented &&
           event.currentTarget.contains(event.target as Node)
-        )
+        ) {
+          event.preventDefault();
           onClose();
+        }
       }}
     >
       {children}

@@ -85,6 +85,8 @@ export function AccountSettings({
   const [privacyError, setPrivacyError] = useState('');
   const [removing, setRemoving] = useState(false);
   const [skillImport, setSkillImport] = useState(0);
+  const [pagesVisited, setPagesVisited] = useState(false);
+  if (!pagesVisited && (section === 'usage' || section === 'vault')) setPagesVisited(true);
   const content = useRef<HTMLDivElement | null>(null);
   const reviewTitle = useRef<HTMLHeadingElement>(null);
   const exitAction = useRef<(() => void) | null>(null);
@@ -389,7 +391,7 @@ export function AccountSettings({
                   </h2>
                   <ComputerUseSettings />
                 </section>
-                {(section === 'usage' || section === 'vault') && (
+                {pagesVisited && (
                   <Suspense fallback={null}>
                     {(['usage', 'vault'] as const).map((page) => (
                       <section

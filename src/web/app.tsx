@@ -383,6 +383,7 @@ function AuthenticatedApp({
           )}
           <Workspace
             path={settingsOpen ? settingsReturn.current.path : path}
+            covered={settingsOpen}
             session={session}
             account={account}
             initialFocusMessageId={browserNotificationTarget}

@@ -10404,6 +10404,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         await settle();
       };
       const save = async () => {
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 700)); });
         await settle();
         assert.equal(document.querySelector('.settings-save-bar'), null);
       };

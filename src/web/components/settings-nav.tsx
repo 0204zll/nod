@@ -1,4 +1,4 @@
-import type { MouseEvent } from 'react';
+import { useEffect, useRef, type MouseEvent } from 'react';
 import { settingsSections } from '../lib/settings-sections';
 import type { AccountTab } from './account-menu';
 import {
@@ -46,8 +46,14 @@ export function SettingsNav({
 }) {
   const models = usePageData<ModelsResponse>('/api/models').data;
   const modelsAttention = !!models && modelsNeedAttention(models.connections);
+  const nav = useRef<HTMLElement>(null);
+  useEffect(() => {
+    nav.current
+      ?.querySelector('[aria-current]')
+      ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [active]);
   return (
-    <nav className="settings-nav" aria-label="Settings sections">
+    <nav ref={nav} className="settings-nav" aria-label="Settings sections">
       {groups.map((group, index) => (
         <ul key={index} className={index ? 'settings-nav-ruled' : undefined}>
           {group.map((item) => (

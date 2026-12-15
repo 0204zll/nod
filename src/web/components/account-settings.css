@@ -84,7 +84,7 @@
 .account-settings-body {
   width: 100%;
   max-width: 1080px;
-  padding: 30px clamp(24px, 4vw, 56px) 36px;
+  padding: 30px 64px 36px clamp(24px, 4vw, 56px);
   container: account-settings / inline-size;
 }
 .settings-category[hidden] {
@@ -416,7 +416,8 @@
   }
   .settings-nav {
     flex-direction: row;
-    padding: 10px 56px 10px 12px;
+    margin-right: 52px;
+    padding: 10px 12px;
     overflow-x: auto;
     border-right: 0;
     border-bottom: 1px solid var(--border);
@@ -437,15 +438,20 @@
     top: 0;
     right: 0;
     width: 52px;
-    height: 54px;
+    height: 55px;
+    border-bottom: 1px solid var(--border);
     border-radius: 0;
     background: var(--sidebar);
-    box-shadow: -12px 0 12px -4px var(--sidebar);
   }
 }
 @media (max-width: 900px) {
   .account-settings-body {
-    padding-inline: 28px;
+    padding-left: 28px;
+  }
+}
+@media (max-width: 760px) {
+  .account-settings-body {
+    padding-right: 28px;
   }
 }
 @media (max-width: 640px) {

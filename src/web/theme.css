@@ -53,7 +53,7 @@
   --input-background: var(--surface);
   --input: var(--gray-30);
   --input-hover: var(--gray-50);
-  --switch-off: var(--gray-40);
+  --switch-off: var(--gray-70);
   --switch-thumb: var(--white);
   --secondary: var(--surface-inset);
   --muted: var(--surface-subtle);
