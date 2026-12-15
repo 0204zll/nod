@@ -76,6 +76,12 @@ export interface ModelDefinition {
   free?: true;
 }
 
+export function confirmedFree(model: ModelDefinition) {
+  return model.choice.ownerPricing
+    ? model.spec.provider === 'compatible' && model.choice.ownerPricing === 'free'
+    : model.free === true;
+}
+
 export interface ModelAccess {
   connectionId?: string;
   provider: ModelProvider;
