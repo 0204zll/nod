@@ -106,10 +106,14 @@ export type SuggestedTask = {
   title: string;
   source: string;
   kind?: 'now' | 'ongoing';
-  origin?: 'learned' | 'common' | 'fixed';
+  daily?: boolean;
+  pitch?: string;
+  request?: string;
+  origin?: 'learned' | 'common' | 'fixed' | 'helper';
 };
 export type TaskSuggestions = {
   intro: string;
   tasks: SuggestedTask[];
   apps?: string[];
+  offer?: boolean;
 };
