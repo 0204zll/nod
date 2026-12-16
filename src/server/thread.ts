@@ -76,6 +76,8 @@ import type { WorkConsumers } from './work-admission.ts';
 import {
   analyticsModel,
   snapshotAnalytics,
+  turnAnalyticsSession,
+  turnEvents,
   type AnalyticsEvent,
   type CaptureAnalytics,
 } from './analytics.ts';
@@ -322,6 +324,7 @@ export interface ThreadDependencies {
     turnId: string,
     operation: () => Promise<void>,
     sessionId: string,
+    analyticsSession?: string,
   ) => Promise<void>;
   taskChecks?: (threadId: string) => Promise<void>;
   taskClassification?: boolean;
@@ -2218,7 +2221,7 @@ async function drainThread(threadId: string, dependencies: ThreadDependencies) {
     const execute = () => executeTurn(turn, dependencies);
     const work = (
       dependencies.observeTurn
-        ? dependencies.observeTurn(turn.id, execute, turn.session_id)
+        ? dependencies.observeTurn(turn.id, execute, turn.session_id, turnAnalyticsSession(turn))
         : execute()
     )
       .catch((error) => logFailure('turn_unfinished', error, { threadId, turnId: turn.id }))
@@ -3798,43 +3801,41 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         })
         .catch((error: unknown) => logFailure('turn_cancellation_failed', error));
     if (work)
-      dependencies.analytics?.({
-        event: 'turn_completed',
-        properties: {
-          ...analyticsProperties,
-          ...work,
-          outcome,
-          result:
-            outcome === 'succeeded'
-              ? replyCommitted
-                ? 'reply'
-                : taskStarted
-                  ? 'task_started'
-                  : 'no_reply'
-              : outcome === 'waiting_user' || outcome === 'waiting_credentials'
-                ? 'needs_owner'
-                : outcome,
-          duration_ms: Math.max(0, Date.now() - startedAt),
-          queue_duration_ms: Math.max(0, startedAt - new Date(turn.created_at).getTime()),
-          ...(scheduleDefault ? { schedule_default: scheduleDefault } : {}),
-          ...(waitingReason ? { waiting_reason: waitingReason } : {}),
-          ...(outcome === 'failed'
-            ? {
-                failure_reason: limited
-                  ? ('spending_limit' as const)
-                  : modelOutput
-                    ? ('model' as const)
-                    : failure,
-                ...(failure === 'model' || modelOutput
-                  ? {
-                      failure_class: modelFailure.kind,
-                      ...(modelFailure.status ? { provider_status: modelFailure.status } : {}),
-                    }
-                  : {}),
-              }
-            : {}),
-        },
-      });
+      for (const event of turnEvents({
+        ...analyticsProperties,
+        ...work,
+        outcome,
+        result:
+          outcome === 'succeeded'
+            ? replyCommitted
+              ? 'reply'
+              : taskStarted
+                ? 'task_started'
+                : 'no_reply'
+            : outcome === 'waiting_user' || outcome === 'waiting_credentials'
+              ? 'needs_owner'
+              : outcome,
+        duration_ms: Math.max(0, Date.now() - startedAt),
+        queue_duration_ms: Math.max(0, startedAt - new Date(turn.created_at).getTime()),
+        ...(scheduleDefault ? { schedule_default: scheduleDefault } : {}),
+        ...(waitingReason ? { waiting_reason: waitingReason } : {}),
+        ...(outcome === 'failed'
+          ? {
+              failure_reason: limited
+                ? ('spending_limit' as const)
+                : modelOutput
+                  ? ('model' as const)
+                  : failure,
+              ...(failure === 'model' || modelOutput
+                ? {
+                    failure_class: modelFailure.kind,
+                    ...(modelFailure.status ? { provider_status: modelFailure.status } : {}),
+                  }
+                : {}),
+            }
+          : {}),
+      }))
+        dependencies.analytics?.(event);
     running.delete(turnId);
     runningFences.delete(turnId);
     streamedTurns.delete(turnId);
