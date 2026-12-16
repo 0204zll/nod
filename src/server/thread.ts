@@ -361,6 +361,7 @@ export interface ThreadDependencies {
     signal: AbortSignal,
   ) => Promise<{ prompt: string } | undefined>;
   stoppedOutcomes?: (turnId: string) => Promise<string[]>;
+  phoneOfferAnswered?: (client: PoolClient, turnId: string) => Promise<void>;
   bindVerificationQuestion?: (
     turnId: string,
     messageId: string,
@@ -1472,6 +1473,10 @@ export async function clearChatContext(
     await client.query(
       'UPDATE threads SET chat_restarted_at=clock_timestamp(),chat_cleared_at=clock_timestamp(),updated_at=now() WHERE id=$1 AND owner_id=$2',
       [thread.id, ownerId],
+    );
+    await client.query(
+      'UPDATE preferences SET phone_offer_turn=NULL WHERE owner_id=$1 AND phone_offer_turn IS NOT NULL',
+      [ownerId],
     );
     await client.query(
       "INSERT INTO messages(id,owner_id,thread_id,turn_id,role,text,created_at) VALUES($1,$2,$3,$4,'user','/clear',clock_timestamp())",
@@ -3541,6 +3546,13 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
             undefined,
             notice,
           );
+        if (
+          (turn.source === 'user' || turn.source === 'resume') &&
+          !turn.background &&
+          !turn.bot_id &&
+          providerChannel === 'web'
+        )
+          await dependencies.phoneOfferAnswered?.(client, turnId);
         return;
       }
       const waiting = await finishTurn(client, turnId, 'waiting', {
