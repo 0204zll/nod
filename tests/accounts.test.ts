@@ -813,7 +813,7 @@ test('decision catalog filters native text decisions, expires and refuses failed
         {
           id: 'typesafe/jev-1.14',
           architecture: { input_modalities: ['text'], output_modalities: ['decisions'] },
-          endpoints: ['/api/alpha/decisions'],
+          endpoints: ['/api/v1/decisions'],
         },
         {
           id: 'typesafe/jev-router',
@@ -828,7 +828,7 @@ test('decision catalog filters native text decisions, expires and refuses failed
         {
           id: 'fixture/image',
           architecture: { input_modalities: ['image'], output_modalities: ['decisions'] },
-          endpoints: ['/api/alpha/decisions'],
+          endpoints: ['/api/v1/decisions'],
         },
       ],
     });
