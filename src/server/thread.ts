@@ -76,6 +76,8 @@ import type { WorkConsumers } from './work-admission.ts';
 import {
   analyticsModel,
   snapshotAnalytics,
+  turnAnalyticsSession,
+  turnEvents,
   type AnalyticsEvent,
   type CaptureAnalytics,
 } from './analytics.ts';
@@ -172,15 +174,23 @@ async function cardMap(
 
 const running = new Map<string, AbortController>();
 const runningFences = new Map<string, { fenceToken: number; markLeaseLost: () => void }>();
+const streamedTurns = new Set<string>();
+export function turnStreamedReply(turnId: string): boolean {
+  return streamedTurns.has(turnId);
+}
+export function runningTurnFence(turnId: string): number | undefined {
+  return runningFences.get(turnId)?.fenceToken;
+}
 const inflight = new Set<Promise<void>>();
 let stopping = false;
 let nextStop = new AbortController();
 let chatStop = new AbortController();
-const chatIntakes = new WeakMap<AbortSignal, AbortSignal>();
+const intakeSignals = new WeakMap<AbortSignal, { stop: AbortSignal; chat: AbortSignal }>();
 export const stopSignal = () => {
-  const signal = AbortSignal.any([nextStop.signal]);
-  chatIntakes.set(signal, chatStop.signal);
-  return signal;
+  const signals = { stop: nextStop.signal, chat: chatStop.signal };
+  const arrival = AbortSignal.any([signals.stop]);
+  intakeSignals.set(arrival, signals);
+  return arrival;
 };
 
 const burstCoalesceMs = (() => {
@@ -215,11 +225,22 @@ function scheduleDelayedWake(threadId: string, startAfter: Date) {
 export type TurnSource = 'user' | 'schedule' | 'event' | 'resume' | 'task';
 export const ownerStarted = (turn = 'u') => `${turn}.source IN ('user','task','resume')`;
 export interface TurnRef {
+  scheduledRun?: boolean;
   threadId: string;
   turnId: string;
   browserId?: string;
   taskMessageId?: string;
   chat?: string | null;
+  workspaceDir?: string;
+}
+
+export function turnWorkspaceDir(
+  threadId: string,
+  botId?: string | null,
+  taskId?: string | null,
+): string {
+  const root = botId ? `/workspace/${threadId}/bots/${botId}` : `/workspace/${threadId}`;
+  return taskId ? `${root}/tasks/${taskId}` : root;
 }
 
 export async function turnChat(turnId?: string | null, database: Pool | PoolClient = pool) {
@@ -261,6 +282,7 @@ interface SubmitUserMessageOptions {
   audioCaption?: string;
   prompt?: string;
   answer?: ChatConfirmationInput['answer'];
+  skipConfirmation?: boolean;
   prepareAttachments?: (client: PoolClient, threadId: string) => Promise<Artifact[]>;
   persistSubmission?: (client: PoolClient, result: SubmitUserMessageResult) => Promise<void>;
   onInserted?: () => void;
@@ -302,6 +324,7 @@ export interface ThreadDependencies {
     turnId: string,
     operation: () => Promise<void>,
     sessionId: string,
+    analyticsSession?: string,
   ) => Promise<void>;
   taskChecks?: (threadId: string) => Promise<void>;
   taskClassification?: boolean;
@@ -338,6 +361,7 @@ export interface ThreadDependencies {
     signal: AbortSignal,
   ) => Promise<{ prompt: string } | undefined>;
   stoppedOutcomes?: (turnId: string) => Promise<string[]>;
+  phoneOfferAnswered?: (client: PoolClient, turnId: string) => Promise<void>;
   bindVerificationQuestion?: (
     turnId: string,
     messageId: string,
@@ -643,6 +667,21 @@ export async function validatePresentationImages(
   return rows;
 }
 
+async function assertPassTarget(
+  client: Pick<PoolClient, 'query'>,
+  target: string,
+  chat: string | null,
+) {
+  if (target.toLowerCase() === chat?.toLowerCase())
+    throw new Error('A pass card names another bot from bots, not this chat.');
+  const found = await client.query(
+    'SELECT 1 FROM bots WHERE id=$1 AND owner_id=$2 AND archived_at IS NULL',
+    [target, ownerId],
+  );
+  if (!found.rowCount)
+    throw new Error('A pass card names a bot from bots. That bot does not exist.');
+}
+
 export async function insertAssistantMessage(
   client: PoolClient,
   turn: TurnRef,
@@ -689,6 +728,7 @@ export async function insertAssistantMessage(
   }
   if (replyToMessageId === undefined) replyToMessageId = turn.taskMessageId ?? null;
   const botId = turn.chat !== undefined ? turn.chat : await turnChat(turn.turnId, client);
+  if (visual?.type === 'pass') await assertPassTarget(client, visual.botId, botId);
   if (replyToMessageId)
     await assertReplyTarget(client, turn.threadId, replyToMessageId, false, botId);
   const id = randomUUID();
@@ -864,7 +904,7 @@ export async function messageIntakeSignal(
   >,
   database: Pool | PoolClient = pool,
 ) {
-  const chat = chatIntakes.get(arrival);
+  const chat = intakeSignals.get(arrival)?.chat;
   if (input.botId || (!chat && input.chatClearedAt === undefined)) return undefined;
   const threadId = input.threadId ?? (await activeThread(database)).id;
   if (await repliesOutsideChat(database, threadId, input.replyToMessageId)) return undefined;
@@ -946,13 +986,14 @@ export async function submitUserMessage(
       confirmation.hasAttachments)
   )
     throw httpError('Answer the approval with the button you chose.', 400);
-  const answer = options.questionAnswer
-    ? undefined
-    : options.approvalAnswer
-      ? options.approvalAnswer
-      : options.client
-        ? options.answer
-        : await readAnswer(text, confirmation.hasAttachments, options, confirmAction, stop);
+  const answer =
+    options.questionAnswer || options.skipConfirmation
+      ? undefined
+      : options.approvalAnswer
+        ? options.approvalAnswer
+        : options.client
+          ? options.answer
+          : await readAnswer(text, confirmation.hasAttachments, options, confirmAction, stop);
   let inserted = false;
   const markInserted = () => {
     inserted = true;
@@ -1057,7 +1098,7 @@ export async function submitUserMessage(
       throw httpError('Select a passage of 4,000 characters or fewer.');
     const live = !stop.aborted;
     const confirmed =
-      options.questionAnswer || !live
+      options.questionAnswer || options.skipConfirmation || !live
         ? undefined
         : await confirmAction?.accept(
             client,
@@ -1089,17 +1130,19 @@ export async function submitUserMessage(
       ? taskTarget ||
         choiceQuestion ||
         confirmed?.waiting ||
-        (
-          await client.query(
-            `SELECT u.id,u.session_id,u.background FROM turns u JOIN messages m ON m.turn_id=u.id AND m.owner_id=u.owner_id
+        (options.skipConfirmation
+          ? undefined
+          : (
+              await client.query(
+                `SELECT u.id,u.session_id,u.background FROM turns u JOIN messages m ON m.turn_id=u.id AND m.owner_id=u.owner_id
        WHERE u.owner_id=$1 AND u.thread_id=$2 AND (u.channel=$3 OR $4::uuid IS NOT NULL) AND u.status='waiting' AND u.waiting_reason='question'
          AND m.role='assistant' AND (($4::uuid IS NOT NULL AND m.id=$4) OR ($4::uuid IS NULL AND u.session_id=$5))
          AND m.id=(SELECT q.id FROM messages q WHERE q.turn_id=u.id AND q.owner_id=u.owner_id AND q.role='assistant' ORDER BY q.created_at DESC,q.id DESC LIMIT 1)
          AND NOT ${laterSupersedingTurnSql}
        ORDER BY m.created_at DESC,m.id DESC LIMIT 1`,
-            [ownerId, thread.id, channel, options.replyToMessageId ?? null, session],
-          )
-        ).rows[0]
+                [ownerId, thread.id, channel, options.replyToMessageId ?? null, session],
+              )
+            ).rows[0])
       : undefined;
     const sessionId = question?.session_id ?? session;
     const coalesce =
@@ -1430,6 +1473,10 @@ export async function clearChatContext(
     await client.query(
       'UPDATE threads SET chat_restarted_at=clock_timestamp(),chat_cleared_at=clock_timestamp(),updated_at=now() WHERE id=$1 AND owner_id=$2',
       [thread.id, ownerId],
+    );
+    await client.query(
+      'UPDATE preferences SET phone_offer_turn=NULL WHERE owner_id=$1 AND phone_offer_turn IS NOT NULL',
+      [ownerId],
     );
     await client.query(
       "INSERT INTO messages(id,owner_id,thread_id,turn_id,role,text,created_at) VALUES($1,$2,$3,$4,'user','/clear',clock_timestamp())",
@@ -1840,7 +1887,7 @@ async function failTurn(
     type,
   }: {
     next?: string;
-    failure?: 'model' | 'offline' | 'connection_service' | 'unknown';
+    failure?: 'model' | 'offline' | 'connection_service' | 'preparation_limit' | 'unknown';
     contextExhausted?: boolean;
     cause?: Pick<ScheduleRunPresentation, 'reason' | 'code' | 'link'>;
     onlyExpired?: boolean;
@@ -1896,7 +1943,7 @@ async function failTurn(
     ).rows[0];
     if (!turn) return;
     await finishTurn(client, turnId, 'failed', { error, contextExhausted });
-    if (modelFailure) await withdraw(client, [turnId], false);
+    if (modelFailure || failure === 'preparation_limit') await withdraw(client, [turnId], false);
     const task = turn.task_id
       ? (
           await client.query(
@@ -2179,7 +2226,7 @@ async function drainThread(threadId: string, dependencies: ThreadDependencies) {
     const execute = () => executeTurn(turn, dependencies);
     const work = (
       dependencies.observeTurn
-        ? dependencies.observeTurn(turn.id, execute, turn.session_id)
+        ? dependencies.observeTurn(turn.id, execute, turn.session_id, turnAnalyticsSession(turn))
         : execute()
     )
       .catch((error) => logFailure('turn_unfinished', error, { threadId, turnId: turn.id }))
@@ -2274,7 +2321,7 @@ async function loadTurnContext(turn: any, dependencies: ThreadDependencies) {
       `WITH seen AS (SELECT max(started_at) AS at FROM turns
          WHERE owner_id=$1 AND thread_id=$2 AND session_id=$6 AND id<>$4),
        ${backgroundBoundarySql('$1', '$2', '$4')}
-       SELECT role,text,audio_caption AS "audioCaption",created_at AS "createdAt",reaction,attachments,presentation,answer_choices AS "answerChoices",unseen,turn_id AS "turnId" FROM (
+       SELECT id,role,text,audio_caption AS "audioCaption",created_at AS "createdAt",reaction,attachments,presentation,answer_choices AS "answerChoices",unseen,turn_id AS "turnId" FROM (
        SELECT m.role,m.text,m.audio_caption,m.created_at,m.id,m.reaction,m.attachments,m.presentation,m.answer_choices,m.turn_id,
        COALESCE(u.background AND m.created_at > COALESCE(seen.at,'-infinity'),false) AS unseen
        FROM messages m JOIN threads th ON th.id=m.thread_id CROSS JOIN seen CROSS JOIN boundary
@@ -2311,7 +2358,13 @@ async function loadTurnContext(turn: any, dependencies: ThreadDependencies) {
           'SELECT chat_restarted_at AS at FROM threads WHERE id=$1 AND owner_id=$2',
           [threadId, ownerId],
         )
-      : undefined,
+      : turn.bot_id && turn.session_id === turn.bot_id
+        ? pool.query<{ at: Date | null }>(
+            `SELECT th.created_at AS at FROM threads th JOIN bots b ON b.owner_id=th.owner_id AND b.id=$3
+             WHERE th.id=$1 AND th.owner_id=$2 AND th.created_at>b.created_at`,
+            [threadId, ownerId, turn.bot_id],
+          )
+        : undefined,
     loadConversationLanguage(
       pool,
       ownerId,
@@ -2470,14 +2523,19 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       ? providerChannel
       : 'other') as 'web' | 'telegram' | 'whatsapp' | 'other',
     background: Boolean(turn.background),
+    chat: (turn.bot_id ? 'bot' : 'nod') as 'nod' | 'bot',
     ...model,
   };
   let outcome: Extract<AnalyticsEvent, { event: 'turn_completed' }>['properties']['outcome'] =
     'failed';
   let waitingReason: 'question' | 'approval' | 'credentials' | undefined;
   let limited = false;
-  let failure: 'model' | 'offline' | 'connection_service' | 'unknown' = 'unknown';
-  let modelFailure: ModelFailure = { kind: 'unknown' };
+  let failure: 'model' | 'offline' | 'connection_service' | 'preparation_limit' | 'unknown' =
+    'unknown';
+  let modelFailure: { kind: Exclude<ModelFailure['kind'], 'preparation_limit'>; status?: number } =
+    {
+      kind: 'unknown',
+    };
   let modelOutput = false;
   let settledTurn = false;
   if (work)
@@ -2785,12 +2843,18 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
     await dependencies.startTurn?.(ref);
     const taskContext = await dependencies.taskContext?.(ref);
     if (taskContext?.messageId) ref.taskMessageId = taskContext.messageId;
+    const workspaceDir = turnWorkspaceDir(threadId, turn.bot_id, taskContext?.id);
+    ref.workspaceDir = workspaceDir;
+    const resolveWorkspacePath = (path: string) =>
+      path && !path.includes('\0') && !path.includes('\\')
+        ? posix.resolve(workspaceDir, path)
+        : path;
     const ownerTask = Boolean(taskContext) && ownerTaskSources.includes(turn.source);
     const tasks = await dependencies.taskLedger?.(threadId);
     const workspacePath = join(dataRoot, 'workspaces', threadId);
     await mkdir(workspacePath, { recursive: true });
     const workspaceReference = (path: string) =>
-      taskContext ? `/workspace/${threadId}/${path}` : path;
+      taskContext || turn.bot_id ? `/workspace/${threadId}/${path}` : path;
     const stage = async (
       id: string,
       fileName: string,
@@ -2803,7 +2867,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         await dependencies.writeArtifact(threadId, name, bytes, operation);
       else
         await writeFile(join(workspacePath, name), bytes, {
-          mode: 0o600,
+          mode: 0o644,
           flag: constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW,
           signal: operation,
         });
@@ -3106,8 +3170,19 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         });
       },
       delta: (text, streamId, done) => {
-        if (!signal.aborted && !turn.background && turn.channel === 'web')
-          delta({ ownerId, channel: turn.channel, threadId, turnId, text, streamId, done });
+        if (!signal.aborted && !turn.background && turn.channel === 'web') {
+          if (text) streamedTurns.add(turnId);
+          delta({
+            ownerId,
+            channel: turn.channel,
+            threadId,
+            turnId,
+            botId: turn.bot_id ?? null,
+            text,
+            streamId,
+            done,
+          });
+        }
       },
       reactToMessage:
         reactToMessage &&
@@ -3123,24 +3198,20 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         dependencies.requestCredential(ref, input, admit),
       ),
       browserStep: fenced(
-        (request: BrowserStep, admit?: (asks: boolean, read?: boolean) => Promise<void>) =>
-          dependencies.browserStep(
+        (request: BrowserStep, admit?: (asks: boolean, read?: boolean) => Promise<void>) => {
+          if (request.step.action !== 'upload')
+            return dependencies.browserStep(ref, request, signal, admit);
+          const base = `/workspace/${threadId}`;
+          const targetPath = resolveWorkspacePath(request.step.path);
+          if (!targetPath.startsWith(base + '/'))
+            throw new Error(`Files must stay within the task workspace (${base}).`);
+          return dependencies.browserStep(
             ref,
-            request.step.action === 'upload' && taskContext
-              ? {
-                  ...request,
-                  step: {
-                    ...request.step,
-                    path: posix.resolve(
-                      `/workspace/${threadId}/tasks/${taskContext.id}`,
-                      request.step.path,
-                    ),
-                  },
-                }
-              : request,
+            { ...request, step: { ...request.step, path: posix.relative(base, targetPath) } },
             signal,
             admit,
-          ),
+          );
+        },
       ),
       ...(dependencies.requestPayment
         ? {
@@ -3218,7 +3289,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
           const sourcePrompt =
             bound && burst.length > 1 && bound === burst.at(-1) ? initialPrompt : undefined;
           return dependencies.task!(
-            ref,
+            scheduledRun ? { ...ref, scheduledRun } : ref,
             input,
             bound,
             prior?.id,
@@ -3308,9 +3379,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       publish: async (path, name, target) => {
         const read = dependencies.readArtifact;
         if (!read) throw new Error('Workspace file delivery is unavailable.');
-        const targetPath = taskContext
-          ? posix.resolve(`/workspace/${threadId}/tasks/${taskContext.id}`, path)
-          : path;
+        const targetPath = resolveWorkspacePath(path);
         const resolved = artifacts.resolvePublication(threadId, targetPath, name, target);
         await ensureCurrent();
         const bytes = Buffer.from(
@@ -3332,27 +3401,19 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
             )
           );
         });
-        published.set(
-          posix.resolve(
-            `/workspace/${threadId}${taskContext ? `/tasks/${taskContext.id}` : ''}`,
-            path,
-          ),
-          artifact,
-        );
+        published.set(resolved.sourcePath, artifact);
         shared.push(artifact);
         return artifact;
       },
       readWorkspaceFile:
         dependencies.readArtifact &&
-        fenced((path, maxBytes) =>
-          dependencies.readArtifact!(
-            threadId,
-            taskContext
-              ? posix.resolve(`/workspace/${threadId}/tasks/${taskContext.id}`, path)
-              : path,
-            maxBytes,
-          ),
-        ),
+        fenced((path, maxBytes) => {
+          const base = `/workspace/${threadId}`;
+          const targetPath = resolveWorkspacePath(path);
+          if (!targetPath.startsWith(base + '/'))
+            throw new Error(`Files must stay within the task workspace (${base}).`);
+          return dependencies.readArtifact!(threadId, posix.relative(base, targetPath), maxBytes);
+        }),
       publishScreenshot: async (bytes, name) => {
         const fileName =
           name && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\.png$/.test(name) ? name : 'screenshot.png';
@@ -3485,6 +3546,13 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
             undefined,
             notice,
           );
+        if (
+          (turn.source === 'user' || turn.source === 'resume') &&
+          !turn.background &&
+          !turn.bot_id &&
+          providerChannel === 'web'
+        )
+          await dependencies.phoneOfferAnswered?.(client, turnId);
         return;
       }
       const waiting = await finishTurn(client, turnId, 'waiting', {
@@ -3612,16 +3680,28 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       limited = true;
       const limit = await dependencies.spendingLimit?.().catch(() => null);
       await failAtLimit(turnId, limit?.monthlyUsd);
+    } else if (error instanceof ModelRequestError && error.failure?.kind === 'preparation_limit') {
+      failure = 'preparation_limit';
+      settledTurn = true;
+      const text = failureText(error);
+      await failTurn(turnId, dependencies.present, text, {
+        failure,
+        expected: true,
+        cause: { reason: text, link: 'usage' },
+      });
     } else {
       const offline = offlineFailure(error, selectedModel?.provider);
       failure = offline ? 'offline' : error instanceof ModelRequestError ? 'model' : 'unknown';
       if (error instanceof ModelRequestError) {
         const status = Number(error.failure?.status);
+        const kind = error.failure?.kind;
         modelFailure = {
           kind:
             error instanceof ContextLimitError
               ? 'context_too_large'
-              : (error.failure?.kind ?? 'unknown'),
+              : kind === undefined || kind === 'preparation_limit'
+                ? 'unknown'
+                : kind,
           ...(Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {}),
         };
       }
@@ -3733,45 +3813,44 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         })
         .catch((error: unknown) => logFailure('turn_cancellation_failed', error));
     if (work)
-      dependencies.analytics?.({
-        event: 'turn_completed',
-        properties: {
-          ...analyticsProperties,
-          ...work,
-          outcome,
-          result:
-            outcome === 'succeeded'
-              ? replyCommitted
-                ? 'reply'
-                : taskStarted
-                  ? 'task_started'
-                  : 'no_reply'
-              : outcome === 'waiting_user' || outcome === 'waiting_credentials'
-                ? 'needs_owner'
-                : outcome,
-          duration_ms: Math.max(0, Date.now() - startedAt),
-          queue_duration_ms: Math.max(0, startedAt - new Date(turn.created_at).getTime()),
-          ...(scheduleDefault ? { schedule_default: scheduleDefault } : {}),
-          ...(waitingReason ? { waiting_reason: waitingReason } : {}),
-          ...(outcome === 'failed'
-            ? {
-                failure_reason: limited
-                  ? ('spending_limit' as const)
-                  : modelOutput
-                    ? ('model' as const)
-                    : failure,
-                ...(failure === 'model' || modelOutput
-                  ? {
-                      failure_class: modelFailure.kind,
-                      ...(modelFailure.status ? { provider_status: modelFailure.status } : {}),
-                    }
-                  : {}),
-              }
-            : {}),
-        },
-      });
+      for (const event of turnEvents({
+        ...analyticsProperties,
+        ...work,
+        outcome,
+        result:
+          outcome === 'succeeded'
+            ? replyCommitted
+              ? 'reply'
+              : taskStarted
+                ? 'task_started'
+                : 'no_reply'
+            : outcome === 'waiting_user' || outcome === 'waiting_credentials'
+              ? 'needs_owner'
+              : outcome,
+        duration_ms: Math.max(0, Date.now() - startedAt),
+        queue_duration_ms: Math.max(0, startedAt - new Date(turn.created_at).getTime()),
+        ...(scheduleDefault ? { schedule_default: scheduleDefault } : {}),
+        ...(waitingReason ? { waiting_reason: waitingReason } : {}),
+        ...(outcome === 'failed'
+          ? {
+              failure_reason: limited
+                ? ('spending_limit' as const)
+                : modelOutput
+                  ? ('model' as const)
+                  : failure,
+              ...(failure === 'model' || modelOutput
+                ? {
+                    failure_class: modelFailure.kind,
+                    ...(modelFailure.status ? { provider_status: modelFailure.status } : {}),
+                  }
+                : {}),
+            }
+          : {}),
+      }))
+        dependencies.analytics?.(event);
     running.delete(turnId);
     runningFences.delete(turnId);
+    streamedTurns.delete(turnId);
   }
 }
 
