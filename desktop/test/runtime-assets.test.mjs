@@ -42,6 +42,7 @@ import {
   findRuntimeAssets,
   installRuntimeArchive,
   openRuntimeAssets,
+  resumableDownload,
   runtimeCacheDirectory,
   seedRuntimeCache,
 } from '../runtime/assets.mjs';
@@ -2914,6 +2915,8 @@ test('runtime download keeps a slow connection going and resumes its saved bytes
       assert.ok(saved.includes(partial));
       assert.ok(saved.every((name) => [partial, stalled.release.id].includes(name)));
       assert.equal(await findRuntimeAssets(stalled), undefined);
+      if (server !== 'resumes')
+        await writeFile(join(stalled.cacheRoot, partial), Buffer.alloc(half));
       const ranges = [];
       const resumed = await openRuntimeAssets({
         ...stalled,
@@ -3102,6 +3105,78 @@ test('a saved archive still needs every file hash to pass before the runtime is 
   assert.equal(await findRuntimeAssets(options), undefined);
   await assert.rejects(stat(join(assets.root, '.ready.json')), { code: 'ENOENT' });
   await assert.rejects(stat(join(assets.root, options.release.files[1].path)), { code: 'ENOENT' });
+});
+
+test('a resumed download saves the response while extraction waits for the disk', async (t) => {
+  const options = await fixture(t);
+  const saved = Buffer.alloc(1024 * 1024, 1);
+  const tail = Buffer.from('end');
+  const path = join(options.cacheRoot, 'incomplete');
+  await mkdir(options.cacheRoot);
+  await writeFile(path, saved);
+  const bytes = saved.length + tail.length;
+  const { stream } = await resumableDownload(
+    'https://runtime.example.invalid/fixture.tar.gz',
+    path,
+    {
+      bytes,
+      fetch: async () =>
+        new Response(tail, {
+          status: 206,
+          headers: { 'content-range': `bytes ${saved.length}-${bytes - 1}/${bytes}` },
+        }),
+    },
+  );
+  const chunks = [];
+  for await (const chunk of stream({ signal: t.signal })) {
+    if (!chunks.length) {
+      for (let i = 0; i < 100 && (await stat(path)).size < bytes; i++)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal((await stat(path)).size, bytes);
+    }
+    chunks.push(chunk);
+  }
+  assert.deepEqual(Buffer.concat(chunks), Buffer.concat([saved, tail]));
+});
+
+test('a runtime download discards a corrupt prefix when decoding fails during a resume', async (t) => {
+  for (const prefix of [1024 * 1024, 16]) {
+    const options = await fixture(t);
+    const archive = options.release.archive;
+    archive.bytes += prefix;
+    const partial = join(
+      options.cacheRoot,
+      `${options.release.id}.${archive.sha256.slice(0, 12)}.download`,
+    );
+    await mkdir(options.cacheRoot);
+    await writeFile(partial, Buffer.alloc(prefix));
+    let cancelled = false;
+    const download = await openRuntimeAssets({
+      ...options,
+      downloadUrl: 'https://runtime.example.invalid/fixture.tar.gz',
+      stallTimeout: 1000,
+      fetch: async (url, { headers, signal }) => {
+        assert.equal(headers.range, `bytes=${prefix}-`);
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              signal.addEventListener('abort', () => controller.error(signal.reason));
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+          {
+            status: 206,
+            headers: { 'content-range': `bytes ${prefix}-${archive.bytes - 1}/${archive.bytes}` },
+          },
+        );
+      },
+    });
+    await assert.rejects(download.done, (error) => error.cause?.code === 'Z_DATA_ERROR');
+    assert.equal(cancelled, true);
+    await assert.rejects(stat(partial), { code: 'ENOENT' });
+  }
 });
 
 test('a short saved download survives an offline lookup and resumes only on an explicit retry', async (t) => {

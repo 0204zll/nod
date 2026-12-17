@@ -327,8 +327,17 @@ test(
     writeFileSync(lock, current);
     await assert.rejects(open(), { code: 'NOD_DATABASE_START_FAILED' });
     assert.equal(readFileSync(lock, 'utf8'), current);
-    for (const previous of [port, oldPort]) {
-      writeFileSync(lock, ready(previous, 1));
+    const starting = ready(port, now, otherPid).replace('ready', 'starting');
+    writeFileSync(lock, starting);
+    await assert.rejects(open(), { code: 'NOD_DATABASE_START_FAILED' });
+    assert.equal(readFileSync(lock, 'utf8'), starting);
+    for (const [previous, status] of [
+      [port, 'ready'],
+      [oldPort, 'ready'],
+      [port, 'starting'],
+      [oldPort, 'stopping'],
+    ] as const) {
+      writeFileSync(lock, ready(previous, 1).replace('ready', status));
       const reused = await open();
       assert.equal(await kept(reused), 'kept');
       await reused.close();

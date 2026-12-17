@@ -7161,6 +7161,21 @@ app.whenReady().then(async () => {
       ],
       windowsEnvironment(),
     );
+    await execute(
+      powershell,
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `$ErrorActionPreference = 'Stop'
+$folder = Get-Item -LiteralPath $env:NOD_STORAGE_TEST_PROFILE
+$owner = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl = $folder.GetAccessControl()
+$acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($owner, 'TakeOwnership', 'Deny')))
+$folder.SetAccessControl($acl)`,
+      ],
+      { ...windowsEnvironment(), NOD_STORAGE_TEST_PROFILE: profile },
+    );
     await protectWindowsProfile(profile, engineRoot);
     const restarted = await run('read');
     assert.deepEqual(restarted, first);
@@ -13304,13 +13319,13 @@ test(
   },
 );
 
-test('Windows update resumes when a server ignores ranges and rejects corrupt saved bytes', async (t) => {
-  for (const response of ['full', 'wrong-range', 'corrupt-prefix']) {
+test('Windows update replaces a damaged prefix when the server sends the full installer', async (t) => {
+  for (const response of ['full', 'wrong-range', 'corrupt-prefix', 'corrupt-range']) {
     const f = await updateDownloadFixture(t);
     await mkdir(f.target, { recursive: true });
     const path = join(f.target, f.candidate.installer.file);
     const bytes = f.bytes[f.candidate.installer.file];
-    await writeFile(path, response === 'corrupt-prefix' ? Buffer.alloc(7) : bytes.subarray(0, 7));
+    await writeFile(path, response.startsWith('corrupt') ? Buffer.alloc(7) : bytes.subarray(0, 7));
     let calls = 0;
     const operation = stageWindowsUpdate(f.candidate, {
       ...f.options,
@@ -13318,6 +13333,11 @@ test('Windows update resumes when a server ignores ranges and rejects corrupt sa
       fetch: (_url, { headers }) => {
         calls++;
         assert.equal(headers.range, calls === 1 ? 'bytes=7-' : undefined);
+        if (response === 'corrupt-range')
+          return new Response(bytes.subarray(7), {
+            status: 206,
+            headers: { 'content-range': `bytes 7-${bytes.length - 1}/${bytes.length}` },
+          });
         if (response === 'wrong-range' && calls === 1)
           return new Response(bytes.subarray(8), {
             status: 206,
@@ -13326,11 +13346,12 @@ test('Windows update resumes when a server ignores ranges and rejects corrupt sa
         return new Response(bytes);
       },
     });
-    if (response === 'corrupt-prefix') {
+    if (response === 'corrupt-range') {
       await assert.rejects(operation, /integrity check/);
       await assert.rejects(stat(path), { code: 'ENOENT' });
-      await stageWindowsUpdate(f.candidate, { ...f.options, includeRuntime: false });
-    } else await operation;
+      continue;
+    }
+    await operation;
     assert.deepEqual(await readFile(path), bytes);
     assert.equal(calls, response === 'wrong-range' ? 2 : 1);
   }

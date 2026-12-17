@@ -19,7 +19,7 @@ import { basename, isAbsolute, join, resolve } from 'node:path';
 import { Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createGunzip } from 'node:zlib';
-import { assetHash, execute, resumableDownload, timeLeft } from './assets.mjs';
+import { assetHash, execute, resumableDownload } from './assets.mjs';
 import { startupWslCode } from '../../src/shared/startup-feedback-facts.mjs';
 
 const holders = new Map();
@@ -200,14 +200,13 @@ async function download(
     );
     timer.unref?.();
   };
-  const { start, stream, interrupted } = await resumableDownload(url, path, {
+  const { secondsLeft, stream, interrupted } = await resumableDownload(url, path, {
     bytes,
     fetch,
     signal: downloadSignal,
     onData: alive,
   });
   const hash = createHash('sha256');
-  const estimate = timeLeft();
   let received = 0;
   let reported = 0;
   const check = new Writable({
@@ -216,7 +215,7 @@ async function download(
       hash.update(chunk);
       if (Date.now() - reported > 250) {
         reported = Date.now();
-        onProgress(received / bytes, estimate(Math.max(0, received - start), bytes - received));
+        onProgress(received / bytes, secondsLeft(received));
       }
       callback(received > bytes ? new Error('The Nod download is larger than expected.') : null);
     },
