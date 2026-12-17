@@ -41,7 +41,7 @@ import {
   serverToken,
   setupResource,
 } from '../main/settings.mjs';
-import { createDesktopAnalytics } from '../main/analytics.mjs';
+import { createDesktopAnalytics, observeMainRenderer } from '../main/analytics.mjs';
 import { createAppPreferencesStore } from '../main/app-preferences.mjs';
 import { createChatReadCursorStore } from '../main/chat-read-cursors.mjs';
 import { createComputerHelper } from '../main/computer-helper.mjs';
@@ -815,6 +815,7 @@ async function runningDesktop(
       showOpenDialog: async () => openDialog(),
     },
     Menu: {
+      buildFromTemplate: (items) => items,
       getApplicationMenu: () => ({
         getMenuItemById: (id) => (id === 'desktop-restart' ? restartMenu : updateMenu),
       }),
@@ -893,6 +894,7 @@ async function runningDesktop(
     desktopContentPolicy,
     createHash,
     createDesktopAnalytics,
+    observeMainRenderer,
     createAppPreferencesStore: () => ({
       sync: async () => {},
       get: async () => ({
@@ -1022,6 +1024,7 @@ async function runningDesktop(
           setWindowOpenHandler(handler) {
             this.openWindow = handler;
           },
+          isDestroyed: () => this.isDestroyed(),
           isLoadingMainFrame: () => Boolean(this.loading),
           getURL: () => this.webContents.mainFrame.url,
           getZoomFactor: () => this.zoomFactor ?? 1,
@@ -1195,6 +1198,12 @@ async function runningDesktop(
       showSettings,
       replayOnboarding,
       showFeedback,
+      trayMenu: () => {
+        let menu;
+        tray = { setContextMenu: (items) => { menu = items; }, setToolTip() {} };
+        refreshTray();
+        return menu;
+      },
       writeDiagnostic,
       bounded,
       engineRoot,
@@ -2419,9 +2428,8 @@ test('a failed WSL install names the Windows exit code and offers Install WSL ag
   }
 });
 
-test('a WSL install that still has no hypervisor after a restart stops offering Install WSL', async (t) => {
-  for (const wslCode of ['HCS_E_HYPERV_NOT_INSTALLED', 'HCS_E_SERVICE_NOT_AVAILABLE']) {
-    const blocked = wslCode === 'HCS_E_HYPERV_NOT_INSTALLED';
+test('after a restart WSL recovery retries service and hypervisor failures without reinstalling', async (t) => {
+  for (const wslCode of ['HCS_E_HYPERV_NOT_INSTALLED', 'HCS_E_SERVICE_NOT_AVAILABLE', undefined]) {
     let installs = 0;
     let attempts = 0;
     const f = await runningDesktop(
@@ -2439,8 +2447,10 @@ test('a WSL install that still has no hypervisor after a restart stops offering 
         },
         prepareRuntime: async () => {
           attempts++;
+          if (attempts === 3) return { environment: {} };
           throw Object.assign(new Error('Synthetic WSL start failure'), {
             code: 'NOD_WSL_REQUIRED',
+            wslReason: 'Synthetic Windows reason',
             wslCode,
           });
         },
@@ -2451,15 +2461,15 @@ test('a WSL install that still has no hypervisor after a restart stops offering 
         () => {
           assert.equal(attempts, count);
           assert.equal(f.status().runtime?.phase, 'error');
-          assert.equal(f.status().runtime?.needsWsl, !blocked);
-          if (blocked) {
-            assert.match(f.status().runtime?.message ?? '', /^WSL is installed.*virtualization/);
-            assert.equal(
-              f.children[0].sent.filter((message) => message.type === 'nod-runtime').at(-1)?.error
-                ?.message,
-              f.status().runtime.message,
-            );
-          }
+          const runtime = f.status().runtime;
+          assert.equal(runtime.needsWsl, !wslCode);
+          assert.ok(runtime.message.includes('Synthetic Windows reason'));
+          if (wslCode) assert.ok(runtime.message.includes(wslCode));
+          assert.equal(
+            f.children[0].sent.filter((message) => message.type === 'nod-runtime').at(-1)?.error
+              ?.message,
+            runtime.message,
+          );
         },
         { attempts: 80, interval: 10 },
       );
@@ -2479,6 +2489,12 @@ test('a WSL install that still has no hypervisor after a restart stops offering 
       await settled(1);
       await f.prepare({ retry: true });
       await settled(2);
+      await f.prepare({ retry: true });
+      await waitFor(() => assert.equal(f.status().runtime?.phase, 'ready'), {
+        attempts: 80,
+        interval: 10,
+      });
+      assert.equal(f.status().runtime.needsWsl, false);
       assert.equal(installs, 0);
     } finally {
       await f.close();
@@ -3364,6 +3380,8 @@ test('native windows wait for owned renderer readiness before replacing startup'
     'minimized',
     'closed',
     'resized',
+    'report-before-renderer',
+    'report-before-service',
     'late-load-failure',
     'early-load-failure',
     'load-failure',
@@ -3385,6 +3403,7 @@ test('native windows wait for owned renderer readiness before replacing startup'
           ),
         {
           initialState: scenario.startsWith('upgrade-') ? 'upgrade' : 'fresh',
+          platform: scenario.startsWith('report-') ? 'win32' : undefined,
           argv: scenario.includes('replay') ? ['--onboarding'] : [],
           allowStart: true,
           readyRenderers: false,
@@ -3508,6 +3527,30 @@ test('native windows wait for owned renderer readiness before replacing startup'
         loaded.resolve();
         await new Promise(setImmediate);
         assert.equal(engine.isVisible(), false);
+        if (scenario.startsWith('report-')) {
+          f.setReady(false);
+          f.trayMenu()
+            .find((item) => item.label === 'Report bug…')
+            .click();
+          setup.bounds = { x: 150, y: 75, width: 1300, height: 900 };
+          if (scenario === 'report-before-service') await f.rendererReady(engine);
+          else f.setReady(true);
+          assert.ok(setup.isVisible());
+          assert.ok(!engine.isVisible());
+          await f.handlers.get('nod:startup-feedback:close')({
+            sender: setup.webContents,
+            senderFrame: setup.webContents.mainFrame,
+          });
+          if (scenario === 'report-before-renderer') {
+            assert.ok(setup.isVisible());
+            assert.ok(!engine.isVisible());
+            await f.rendererReady(engine);
+          }
+          assert.ok(engine.isVisible());
+          assert.deepEqual(engine.getBounds(), setup.getNormalBounds());
+          assert.ok(setup.isDestroyed());
+          return;
+        }
         if (!['foreground', 'resized'].includes(scenario)) setup.focused = false;
         if (scenario === 'resized') setup.bounds = { x: 150, y: 75, width: 1300, height: 900 };
         if (scenario === 'minimized') {
@@ -7863,9 +7906,17 @@ test('feedback screenshots stay in the trusted visible app and exclude private v
 
 test('engine preload exposes no credential reveal and withholds privileged IPC event objects', async () => {
   const listeners = new Map();
+  const frames = [];
+  const messages = [];
+  const input = new Map();
   let bridge;
   runInNewContext(await readFile(new URL('../preload/engine.cjs', import.meta.url), 'utf8'), {
     process: { argv: [] },
+    window: {
+      addEventListener: (type, listener) => input.set(type, listener),
+      removeEventListener: (type) => input.delete(type),
+    },
+    requestAnimationFrame: (callback) => frames.push(callback),
     require: () => ({
       contextBridge: {
         exposeInMainWorld(_name, value) {
@@ -7874,9 +7925,21 @@ test('engine preload exposes no credential reveal and withholds privileged IPC e
       },
       ipcRenderer: {
         on: (channel, receive) => listeners.set(channel, receive),
+        send: (...values) => messages.push(values),
       },
     }),
   });
+  listeners.get('nod:check-responsiveness')();
+  input.get('keydown')({ isTrusted: false, key: 'synthetic' });
+  assert.equal(frames.length, 1);
+  input.get('keydown')({ isTrusted: true, key: 'private' });
+  assert.equal(input.size, 0);
+  assert.deepEqual(messages, []);
+  for (const frame of frames) frame();
+  assert.deepEqual(messages, [
+    ['nod:renderer-responsive', 'frame'],
+    ['nod:renderer-responsive', 'input'],
+  ]);
   for (const field of [
     'revealKey',
     'revealComposioKey',
@@ -13345,6 +13408,72 @@ test('background checks cap the retry wait and retry on wake after a failure', a
   t.mock.timers.tick(1);
   await settle();
   assert.equal(calls, before + 1);
+});
+
+test('Windows tray and stalled chat reports use one independent window even as chat recovers', async (t) => {
+  const calls = [];
+  const f = await runningDesktop(t, async () => assert.fail('Reports must not need chat.'), {
+    platform: 'win32',
+    readyRenderers: false,
+    startupFeedbackAction: async (message) => {
+      calls.push(message);
+    },
+  });
+  t.after(() => {
+    f.crash();
+    return f.quit(() => {});
+  });
+  f.showEngine();
+  const [chat] = f.windows;
+  f.showFeedback();
+  const report = f.trayMenu().find((item) => item.label === 'Report bug…');
+  report.click();
+  report.click();
+  const setup = f.windows[1];
+  await f.rendererReady(setup);
+  chat.emit('unresponsive');
+  f.showFeedback();
+  await f.rendererReady(chat);
+  assert.ok(setup.isVisible());
+  const event = { sender: setup.webContents, senderFrame: setup.webContents.mainFrame };
+  const action = f.handlers.get('nod:startup-feedback:action');
+  await action(event, 'review', { feedback: 'Synthetic hang.', includeReport: true });
+  await action(event, 'send', randomUUID());
+  assert.deepEqual(
+    calls.map(({ action }) => action),
+    ['initialize', 'snapshot', 'review', 'send'],
+  );
+  assert.equal(calls[1].input.status.phase, 'ready');
+  assert.equal(setup.sent.filter(([name]) => name === 'nod:startup-feedback:open').length, 1);
+  const close = f.handlers.get('nod:startup-feedback:close');
+  await close(event);
+  assert.ok(setup.isDestroyed());
+  f.showFeedback();
+  const recovery = f.windows[2];
+  await f.rendererReady(recovery);
+  chat.emit('responsive');
+  f.showFeedback();
+  await close({ sender: recovery.webContents, senderFrame: recovery.webContents.mainFrame });
+  assert.equal(recovery.sent.filter(([name]) => name === 'nod:startup-feedback:open').length, 1);
+  assert.ok(!chat.sent.some(([name]) => name === 'nod:feedback:open'));
+  f.showFeedback();
+  assert.equal(chat.sent.filter(([name]) => name === 'nod:feedback:open').length, 1);
+  chat.emit('unresponsive');
+  const fallback = f.windows[3];
+  assert.ok(fallback);
+  await f.rendererReady(fallback);
+  assert.equal(fallback.sent.filter(([name]) => name === 'nod:startup-feedback:open').length, 1);
+  chat.emit('responsive');
+  await close({ sender: fallback.webContents, senderFrame: fallback.webContents.mainFrame });
+  f.showFeedback();
+  assert.equal(chat.sent.filter(([name]) => name === 'nod:feedback:open').length, 2);
+  chat.webContents.emit(
+    'ipc-message',
+    { senderFrame: chat.webContents.mainFrame },
+    'nod:feedback:opened',
+  );
+  chat.emit('unresponsive');
+  assert.equal(f.windows.length, 4);
 });
 
 test('startup bug reports open without the engine and refuse other renderer frames', async (t) => {

@@ -123,6 +123,7 @@ async function runWsl(wsl, args, options, source = 'host') {
       ),
       {
         code: 'NOD_WSL_REQUIRED',
+        wslReason: error.message,
         exitCode: error.exitCode,
         ...(wslCode && { wslCode }),
         details: [error.code, error.stack || error.message, error.details]

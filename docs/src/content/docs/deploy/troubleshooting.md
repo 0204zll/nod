@@ -59,7 +59,7 @@ For a local source install without `NOD_AUTH_TOKEN`, Nod prints a link with `#ac
 
 You can type in chat while Nod prepares the 3D avatars in a separate worker. If the worker cannot draw an avatar or does not respond for 10 seconds, Nod uses the brand mark or the bot's first letter. You do not need to restart Nod.
 
-If the window still freezes, [report the problem](#report-a-bug-with-a-diagnostic-report) when the window responds again. Include the app version and how long you had to wait. The startup log records when the desktop app detects a freeze and how long it lasts.
+On Windows, right-click the Nod icon in the taskbar notification area and select **Report bug…**. The form opens in a separate window even if chat stops responding. If the tray menu also stops responding, [report the problem](#report-a-bug-with-a-diagnostic-report) when Nod responds again. Include the app version and how long you had to wait. The startup log records when the desktop app detects a freeze and how long it lasts.
 
 ### The background service stops during startup on Windows
 
@@ -188,6 +188,10 @@ When WSL is missing, Nod starts installing it once after setup. Approve the admi
 A recognized WSL location conflict, access error, import error or timeout keeps its specific cause. These errors do not offer **Install WSL**. After a timeout, such as `ERROR_TIMEOUT` or `WSAETIMEDOUT`, select **Try again**. If it keeps timing out, restart the PC. If WSL reports `Wsl/CallMsi/E_ACCESSDENIED`, Windows denied access while WSL was installing or updating itself. A device policy or missing administrator rights can cause this. Run `wsl.exe --update` in a terminal opened as administrator, or ask whoever manages the PC. Then select **Try again**.
 
 If an install finished and the PC restarted, but Windows still reports `HCS_E_HYPERV_NOT_INSTALLED`, installing WSL again won't help. Nod stops offering **Install WSL** and asks you to turn on virtualization in your PC's firmware (BIOS or UEFI) settings and to check that the Virtual Machine Platform Windows feature is on. If Windows runs in a virtual machine, turn on nested virtualization for that machine. Then restart the PC.
+
+If Windows reports `HCS_E_SERVICE_NOT_AVAILABLE` after the restart, select **Try again**. If it keeps failing, check that **Virtual Machine Platform** is on in Windows and that the **Hyper-V Host Compute Service** (`vmcompute`) can start. Ask your administrator if your organization manages those settings. You don't need to reset the private computer.
+
+If setup finished but WSL still won't start and neither code appears, run `wsl.exe --status` in a terminal to see what Windows reports. Run `wsl.exe --update` to update WSL. Nod also keeps **Install WSL** available for a manual repair.
 
 ### Moving data fails after a Mac VM kernel update
 

@@ -5358,6 +5358,7 @@ process.exit(code);
       assert.equal(error.wslCode, 'HCS_E_SERVICE_NOT_AVAILABLE');
       assert.match(error.message, /HCS_E_SERVICE_NOT_AVAILABLE/);
       assert.match(error.message, /une fonctionnalité requise n’est pas installée/);
+      assert.match(error.wslReason, /une fonctionnalité requise n’est pas installée/);
       assert.equal(error.message.includes('\0'), false);
       return true;
     });
