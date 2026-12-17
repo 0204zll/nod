@@ -127,7 +127,7 @@ On macOS, unlock your Mac keychain, then quit and reopen Nod. On Windows, sign i
 
 On a Mac, the message says how much free space Nod needs and how much more to free. Nod needs room for the extracted runtime plus 512 MiB. Free that space, then retry. Your conversations and settings are kept.
 
-On Windows, the message reads "Nod needs more free disk space to prepare its private computer." Allow at least 20 GB, then select **Try again**.
+On Windows, allow at least 20 GB, then select **Try again**. For a new private computer, you can select **Choose folder** to use another drive. Nod can unpack the image on that drive if the profile drive has space for the download but cannot hold the unpacked image. If setup stops, Nod removes its temporary image before the next space check. During an update, Nod checks the drive that holds the existing computer.
 
 ### Setup fails or stops partway
 
