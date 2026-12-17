@@ -20,6 +20,7 @@ import { localTimestamp } from '../shared/date-locale.ts';
 import { lockKey, locksTable } from './locks.ts';
 import { withdrawnSql } from './turn-chain.ts';
 import { afterCommit, transaction } from './transaction.ts';
+import { chromeRequestArgs, isChromeAction } from './chrome-browser.ts';
 import { computerRequestArgs, isComputerAction } from './computer-use.ts';
 import { createErrorRedactor } from './redaction.ts';
 import type { CaptureAnalytics } from './analytics.ts';
@@ -426,7 +427,9 @@ export async function createApprovals(
       ? ['version']
       : isComputerAction(action)
         ? computerRequestArgs
-        : [];
+        : isChromeAction(action)
+          ? chromeRequestArgs
+          : [];
     const loose = ignored.length > 0;
     let details = options.details ? JSON.stringify(options.details) : undefined;
     turn = { ...turn };

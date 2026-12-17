@@ -261,6 +261,9 @@ export async function initializeDatabase() {
     ALTER TABLE preferences ADD COLUMN IF NOT EXISTS local_files_enabled boolean NOT NULL DEFAULT false;
     ALTER TABLE preferences ADD COLUMN IF NOT EXISTS computer_use boolean NOT NULL DEFAULT false;
     ALTER TABLE preferences ADD COLUMN IF NOT EXISTS computer_keep_out text[] NOT NULL DEFAULT '{}';
+    ALTER TABLE preferences ADD COLUMN IF NOT EXISTS chrome_browser boolean NOT NULL DEFAULT false;
+    ALTER TABLE preferences ADD COLUMN IF NOT EXISTS chrome_allowed_hosts text[] NOT NULL DEFAULT '{}';
+    ALTER TABLE preferences ADD COLUMN IF NOT EXISTS chrome_allow_all_sites boolean NOT NULL DEFAULT true;
     ALTER TABLE preferences ADD COLUMN IF NOT EXISTS phone_offer_dismissed boolean NOT NULL DEFAULT false;
     ALTER TABLE preferences ADD COLUMN IF NOT EXISTS phone_offer_turn uuid REFERENCES turns(id) ON DELETE SET NULL;
     ALTER TABLE preferences ADD COLUMN IF NOT EXISTS phone_offer_trigger text NOT NULL DEFAULT 'schedule' CHECK (phone_offer_trigger IN ('schedule','first_answer'));

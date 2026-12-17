@@ -15,6 +15,7 @@ import { useBrowserNotifications } from './hooks/use-browser-notifications';
 import { Button, Notice } from './components/controls';
 import { SetupProgress } from './components/setup-progress';
 import { ServerAccess } from './components/server-access';
+import { ChromeActivityBanner } from './components/chrome-activity-banner';
 import { ComputerNotice } from './components/computer-notice';
 import { DesktopUpdateToast } from './components/desktop-update-toast';
 import { SleepNotice } from './components/sleep-notice';
@@ -618,6 +619,7 @@ export function App({ sessionState }: { sessionState: ReturnType<typeof useSessi
       {desktopSettingsAvailable() && !updating && (
         <div className="desktop-toasts">
           {desktopRuntimeAvailable() && <ComputerNotice />}
+          {desktopRuntimeAvailable() && <ChromeActivityBanner />}
           {desktopRuntimeAvailable() && <SleepNotice />}
           <DesktopUpdateToast />
         </div>

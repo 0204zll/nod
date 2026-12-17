@@ -132,6 +132,8 @@ export interface RuntimeContext {
   localFiles?: boolean;
   computerUse?: boolean;
   computerUseOff?: boolean;
+  chromeBrowser?: boolean;
+  chromeBrowserOff?: boolean;
   mcpServers?: ConnectedMcpServer[];
   currentMessageId?: string;
   automatic?: boolean;

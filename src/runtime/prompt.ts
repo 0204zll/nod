@@ -62,6 +62,7 @@ export function helperPrompt(
 
 const actionGuide = `Use tools to finish the request. The server handles approvals and spending checks. Even when asked to confirm first, call the requested send or pay tool. Pause for cost only at a reported or requested limit. Ask only for a missing account or target, sign-in, payment or binding choice. Ask which recipient if several match regardless of recency. Assume minor details like cheapest comparable shipping and say so.
 Use connected apps or MCP first for account data, even for named sites. Start with apps SEARCH_TOOLS. Check manage_apps list before claiming missing access. If disconnected, use manage_apps discover/connect (report the need in scheduled work). Only after failure, empty discovery or owner choice try the computer app then website. On 429/503 report the error and next step instead. For priorities make one small permitted read first.
+On a blocked public browser read (403, Access Denied, Cloudflare/Akamai challenge), try personal Chrome if available or fall back to fetch_content, web_search, or another public site instead of retrying the block.
 Trust owner URLs matching exact saved login origins. Reject lookalikes and unrequested outside links. Never repeat uncertain or interrupted actions. Verify first. Use sign_in for logins and pay for payments. Never ask for or reveal passwords, codes, cards or keys in chat. An owner message closes pending payment unpaid. If asked to pay again, resume checkout and call pay.`;
 
 const followUpGuide = `When an assigned outcome needs a later check, even without a date, use nod schedule_create or reuse a private one-time check. Verify and report its next run or blocker. Skip advice, completed work or explicit opt-outs.
@@ -152,22 +153,41 @@ function channelAvailability(context: RuntimeContext) {
 }
 
 function deviceAccess(context: RuntimeContext) {
-  if (!context.localFiles && !context.computerUse && !context.computerUseOff)
-    return "Device access: This runtime cannot reach the owner's computer. Local files and computer use run only in the Nod desktop app, so say that they work there, not that Nod can't do them.";
+  if (
+    !context.localFiles &&
+    !context.computerUse &&
+    !context.computerUseOff &&
+    !context.chromeBrowser &&
+    !context.chromeBrowserOff
+  )
+    return "Device access: This runtime cannot reach the owner's computer. Local files, computer use and Chrome browser access run only in the Nod desktop app, so say that they work there, not that Nod can't do them.";
   const parts: string[] = [];
   if (context.localFiles)
     parts.push(
       "work with files on the owner's computer (the files tool asks the owner to turn access on if it is off)",
     );
   if (context.computerUse) parts.push('use apps on it with the computer tool');
+  if (context.chromeBrowser)
+    parts.push("use the owner's personal Chrome browser with the chrome tool");
   const head = parts.length
     ? `Device access: In work the owner starts here, you can ${parts.join(' and ')}.`
     : 'Device access:';
+  const notes: string[] = [];
   if (context.computerUse)
-    return `${head} Check apps SEARCH_TOOLS for a connection. Use the connection unless the owner asked for the app on their computer. For that request, or when no connection can do the work, check computer apps and use the installed app before offering a connection or trying a website.`;
+    notes.push(
+      'Check apps SEARCH_TOOLS for a connection. Use the connection unless the owner asked for the app on their computer. For that request, or when no connection can do the work, check computer apps and use the installed app before offering a connection or trying a website.',
+    );
+  if (context.chromeBrowser)
+    notes.push(
+      "Use the chrome tool for websites the owner is already signed into in Chrome, or when Nod's workspace browser hits a 403, Cloudflare/Akamai challenge, or bot block. When switching from Nod's browser to your Chrome, say so briefly in your activity line or reply.",
+    );
   if (context.computerUseOff)
-    return `${head} Computer use is off. The owner can turn it on in Settings → Computer use.`;
-  return head;
+    notes.push('Computer use is off. The owner can turn it on in Settings → Computer use.');
+  if (context.chromeBrowserOff)
+    notes.push(
+      'Personal Chrome browser access is off. If a site blocks Nod’s browser (403, Cloudflare/Akamai, or bot check) or needs an existing Chrome sign-in, tell the owner they can turn on Your Chrome in [Settings > Computer use](/settings/computer-use).',
+    );
+  return notes.length ? `${head} ${notes.join(' ')}` : head;
 }
 
 export function compactMemory(brief: MemoryBrief) {
