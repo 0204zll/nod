@@ -165,7 +165,7 @@ A run that fails shows a notice headed with the schedule's name, â€œdidn't runâ€
 - No quota for the model: **Choose another model**.
 - Your spending limit: **Raise the limit**, in **Usage**.
 
-These have no **Run now**, because a new run would fail the same way. After you fix it, start the run from **Scheduled**. Other failures, such as a rate limit, no network, a run stopped partway because Nod was paused or restarted, a run stopped at its 30-minute limit or a read the connection service refused, offer **Run now**. A model failure also links to **Settings > Models**, and in the desktop app's local assistant, a run paused by sleep or with no network links to [running Nod on a server](/deploy/self-host/). After you select **Run now**, the notice says the run is going and that you don't need to do anything. The notice is written by Nod, not by the model.
+These have no **Run now**, because a new run would fail the same way. After you fix it, start the run from **Scheduled**. Other failures, such as a rate limit, no network, a run stopped partway because Nod was paused or restarted, a run stopped after 30 minutes without progress or at its 4-hour runtime limit or a read the connection service refused, offer **Run now**. A model failure also links to **Settings > Models**, and in the desktop app's local assistant, a run paused by sleep or with no network links to [running Nod on a server](/deploy/self-host/). After you select **Run now**, the notice says the run is going and that you don't need to do anything. The notice is written by Nod, not by the model.
 
 ## Related resources
 
