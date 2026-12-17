@@ -14516,6 +14516,20 @@ test(
           assert.equal(replyRow?.reply_to_message_id, questionMsgId);
         },
       );
+
+      await t.test('a turn that ends during shutdown never wakes the closed queue', async (t) => {
+        let pending = false;
+        beforeRuntimeFailure = async () => {
+          pending = true;
+          await new Promise<void>((resolve) => thread.boss.once('stopped', resolve));
+        };
+        const turn = await thread.submitUserMessage('runtime-failure', []);
+        await waitFor(() => pending);
+        const send = t.mock.method(thread.boss, 'send');
+        await thread.stopThreadWorkers();
+        assert.equal(send.mock.callCount(), 0);
+        assert.equal(runs.filter((run) => run.turnId === turn.turnId).length, 1);
+      });
     } finally {
       for (const resolve of gates.values()) resolve();
       events.off('event', onEvent);

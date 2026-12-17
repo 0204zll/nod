@@ -514,6 +514,7 @@ export async function wakeThreadAt(client: PoolClient, at: Date) {
 }
 
 async function sendDrain(client: PoolClient | undefined, threadId: string, startAfter?: Date) {
+  if (!client && stopping) return;
   await boss.send(
     queue,
     { threadId },
@@ -3680,6 +3681,18 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       limited = true;
       const limit = await dependencies.spendingLimit?.().catch(() => null);
       await failAtLimit(turnId, limit?.monthlyUsd);
+    } else if (
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'owner_instruction_unavailable' &&
+      'notRun' in error &&
+      error.notRun === true
+    ) {
+      const reason = failureText(error);
+      await failTurn(turnId, undefined, reason, {
+        expected: true,
+        cause: { reason, code: error.code },
+      });
     } else if (error instanceof ModelRequestError && error.failure?.kind === 'preparation_limit') {
       failure = 'preparation_limit';
       settledTurn = true;

@@ -58,6 +58,8 @@ Pausing or deleting a schedule here removes any unanswered request to change or 
 
 In chat, "stop the morning summary" asks Nod to pause the schedule. If Nod asks for confirmation, it stays active until you approve. Once paused, you can resume it in **Scheduled**; use **Delete schedule** to remove it.
 
+If an old schedule has no complete record of your instructions, Nod skips the run and pauses the schedule. It removes pending confirmation cards for changes to that schedule. **Review instruction** tells you why. A completed one-time schedule also shows the result of its last run. If you select **Run now** before you fix it, the notice includes the skipped run. Select **Edit schedule**. Read the work instruction and include all limits. If the text is already complete, select the box to confirm it. Select **Save changes**, then resume the schedule. For a one-time schedule in the past, select a future time or use **Run now**.
+
 ### Ideas from your messages
 
 Up to two of the ideas on **Scheduled** can come from your own chat messages, such as a reminder for something you do every Friday. **Scheduled** shows the ideas Nod saved last time. When you open it, at most once a day and only when you've written since the last check, Nod reads up to 20 of your most recent messages, at most 12,000 characters, and asks the smaller model it uses for memory upkeep for up to three new ideas, in one request with a short reply and no retries. They replace the saved ones when ready.
@@ -126,7 +128,7 @@ The first time Nod messages you about something on its own, such as a calendar c
 
 ## Edit schedule details
 
-Select **Edit schedule** to review its name, instructions and timing together. Timing changes preview the next run without changing the saved schedule. **Save changes** applies only the fields you changed, so renaming a schedule keeps its next run. Editing the complete work instruction supplies a new complete instruction. A name or timing edit keeps the existing work and its permission limits. **Cancel** closes the editor without saving.
+Select **Edit schedule** to review its name, instructions and timing together. Timing changes preview the next run without changing the saved schedule. **Save changes** applies only the fields you changed, so renaming a schedule keeps its next run. A name or timing edit keeps the existing work and its permission limits. **Cancel** closes the editor without saving.
 
 **Undo** restores the previous values only if no newer change has replaced them. The Undo notice stays available while you hover over it, focus it, or switch away from Nod. If the schedule changes while you edit, your draft stays open so you can review it.
 
