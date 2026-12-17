@@ -163,7 +163,7 @@ import {
 } from './owner-instructions.ts';
 import { localArtifacts } from './artifacts.ts';
 import { memoryFileName, memoryMarkdown } from '../shared/memory-export.ts';
-import { createChannels } from './channels.ts';
+import { channelReplyBot, createChannels } from './channels.ts';
 import { channelConnected, createPhoneOffer } from './phone-offer.ts';
 import { createSleepNotice } from './sleep-notice.ts';
 import { createChannelSettings, managedChannelEnvironment } from './channel-settings.ts';
@@ -3603,6 +3603,8 @@ async function initializeApplication(
     const messaging = setup
       ? await setup.create(await channelSettings!.environment())
       : adapters.messaging!;
+    const relayBot = (channel: string, id?: string, client: Pick<typeof pool, 'query'> = pool) =>
+      channelReplyBot(client, ownerId, channel, id);
     channels = await createChannels(pool, {
       admission,
       ownerId,
@@ -3686,6 +3688,7 @@ async function initializeApplication(
       ) =>
         (
           await userMessages.submit(text, attachments, {
+            botId: await relayBot(channel, replyToMessageId, client),
             sourceId,
             channel,
             client,
@@ -3698,11 +3701,16 @@ async function initializeApplication(
         ).turnId,
       stopSignal,
       messageAccepted: ownerMessageAccepted,
-      answer: (text, channel, replyToMessageId) =>
-        userMessages.answer(text, { channel, replyToMessageId }),
+      answer: async (text, channel, replyToMessageId) =>
+        userMessages.answer(text, {
+          channel,
+          replyToMessageId,
+          botId: await relayBot(channel, replyToMessageId),
+        }),
       acceptApproval: async (client, input) => {
         const { threadId, messageId, approvalId, approved, channel, label, stopSignal } = input;
         await userMessages.submit(label ?? (approved ? 'Approve' : 'Cancel'), [], {
+          botId: await relayBot(channel, messageId, client),
           client,
           threadId,
           channel,
@@ -3714,6 +3722,7 @@ async function initializeApplication(
       acceptInteraction: async (client, input) =>
         (
           await userMessages.submit(input.text, [], {
+            botId: await relayBot(input.channel, input.replyToMessageId, client),
             threadId: input.threadId,
             sourceId: input.sourceId,
             channel: input.channel,
