@@ -47,7 +47,7 @@ import { createChatReadCursorStore } from '../main/chat-read-cursors.mjs';
 import { createComputerHelper } from '../main/computer-helper.mjs';
 import { createReadinessNotice, createUnreadBadge, isQuietTime } from '../main/notifications.mjs';
 import { saveArtifactDownload } from '../main/downloads.mjs';
-import { createArtifactFiles } from '../main/artifact-files.mjs';
+import { createArtifactFiles, openArtifactFile } from '../main/artifact-files.mjs';
 import {
   computerNeedsReset,
   createDesktopLifecycle,
@@ -905,6 +905,7 @@ async function runningDesktop(
     createComputerHelper: () => ({ request: async () => ({}), cancel: async () => {} }),
     createComputerOverlay: () => ({}),
     createArtifactFiles: createFiles,
+    openArtifactFile,
     saveArtifactDownload,
     createReadinessNotice,
     createUnreadBadge,
@@ -10632,7 +10633,8 @@ test('native readiness notification follows the engine without waiting for the c
 });
 
 test('artifact exports keep owned bytes, safe names, separate saves and restricted opening, and remove failed downloads', async () => {
-  const { createArtifactFiles, canOpenArtifact } = await import('../main/artifact-files.mjs');
+  const { createArtifactFiles, canOpenArtifact, openArtifactFile } =
+    await import('../main/artifact-files.mjs');
   const root = await mkdtemp(join(tmpdir(), 'nod-artifact-contract-'));
   let requests = 0;
   let filename = '../report.pdf';
@@ -10665,8 +10667,53 @@ test('artifact exports keep owned bytes, safe names, separate saves and restrict
     );
     await assert.rejects(files.prepare('../../private'), /unavailable/);
     assert.equal(canOpenArtifact(first), true);
+    assert.equal(canOpenArtifact({ name: 'notes.md', type: 'text/markdown' }), true);
+    assert.equal(
+      canOpenArtifact({ name: 'notes.md', type: 'text/x-markdown; charset=utf-8' }),
+      true,
+    );
+    assert.equal(canOpenArtifact({ name: 'notes.md', type: 'text/plain' }), true);
+    assert.equal(
+      canOpenArtifact({ name: 'notes.markdown', type: 'application/octet-stream' }),
+      true,
+    );
+    assert.equal(canOpenArtifact({ name: 'notes.md', type: '' }), true);
+    assert.equal(canOpenArtifact({ name: null, type: 'text/markdown' }), false);
+    assert.equal(canOpenArtifact({ name: 'script.sh', type: 'text/plain' }), false);
     assert.equal(canOpenArtifact({ name: 'report.desktop', type: 'application/pdf' }), false);
     assert.equal(canOpenArtifact({ name: 'report.pdf', type: 'text/html' }), false);
+    const fallbackPaths = [];
+    await openArtifactFile(
+      { path: '/tmp/notes.md', name: 'notes.md', type: 'text/markdown' },
+      {
+        platform: 'darwin',
+        openPath: async () => 'No application knows how to open /tmp/notes.md',
+        openText: async (path) => {
+          fallbackPaths.push(path);
+        },
+      },
+    );
+    assert.deepEqual(fallbackPaths, ['/tmp/notes.md']);
+    await assert.rejects(
+      openArtifactFile(
+        { path: '/tmp/notes.md', name: 'notes.md', type: 'text/markdown' },
+        {
+          platform: 'darwin',
+          openPath: async () => 'No application knows how to open /tmp/notes.md',
+          openText: async () => {
+            throw new Error('TextEdit missing');
+          },
+        },
+      ),
+      /No application knows how to open/,
+    );
+    await assert.rejects(
+      openArtifactFile(
+        { path: '/tmp/report.desktop', name: 'report.desktop', type: 'application/pdf' },
+        { openPath: async () => '' },
+      ),
+      /Save this file and open it from Downloads/,
+    );
     filename = 'report:Q4?.pdf';
     assert.equal((await files.prepare(randomUUID())).name, 'report_Q4_.pdf');
     filename = 'CON.pdf';
