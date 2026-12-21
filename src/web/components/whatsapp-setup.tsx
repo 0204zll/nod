@@ -3,7 +3,8 @@ import { QRCodeSVG } from 'qrcode.react';
 import type { ChannelLinkStatus, ChannelSetupSummary } from '../../shared/contracts';
 import { api, errorMessage } from '../lib/api';
 import { Check, LoaderCircle } from './icons';
-import { Button, Checkbox, Notice } from './ui';
+import { Checkbox } from './check-controls';
+import { Button, Notice } from './ui';
 
 export type WhatsAppSetupStep = 'start' | 'link' | 'linked' | 'hello' | 'done' | 'reconnect';
 
@@ -302,12 +303,7 @@ export function WhatsAppSetup({
             you want notifications, link a second number instead.
           </p>
           <label className="channel-policy whatsapp-consent">
-            <Checkbox
-              checked={policy}
-              required
-              disabled={busy}
-              onChange={(event) => setPolicy(event.target.checked)}
-            />
+            <Checkbox checked={policy} required disabled={busy} onCheckedChange={setPolicy} />
             <span>
               WhatsApp doesn’t officially support this kind of link, so there’s a small risk your
               account gets restricted. I accept this and the{' '}
@@ -411,7 +407,9 @@ export function WhatsAppSetup({
             <div className="channel-wizard-actions">{startAgain}</div>
           ) : (
             link?.pairingId && (
-              <p className="whatsapp-setup-hint">Closing this window cancels setup.</p>
+              <p className="whatsapp-setup-hint">
+                Closing this window before you scan cancels setup.
+              </p>
             )
           )}
         </>
@@ -451,7 +449,7 @@ export function WhatsAppSetup({
                   marginSize={0}
                   level="H"
                   title={pairing ? 'Pair your phone with Nod' : 'Open your Nod chat in WhatsApp'}
-                  imageSettings={{ src: '/favicon.svg', height: 32, width: 32, excavate: true }}
+                  imageSettings={{ src: '/favicon.png', height: 32, width: 32, excavate: true }}
                 />
               ) : (
                 <LoaderCircle className="whatsapp-spinner" size={28} aria-hidden="true" />

@@ -1,8 +1,6 @@
-import {
-  auth,
-  refreshAuthorization,
-  type OAuthClientProvider,
-  type OAuthDiscoveryState,
+import type {
+  OAuthClientProvider,
+  OAuthDiscoveryState,
 } from '@modelcontextprotocol/sdk/client/auth.js';
 import type {
   OAuthClientInformationMixed,
@@ -11,17 +9,31 @@ import type {
 } from '@modelcontextprotocol/sdk/shared/auth.js';
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
 import {
-  OAuthError,
-  ServerError,
-  TemporarilyUnavailableError,
-  TooManyRequestsError,
-} from '@modelcontextprotocol/sdk/server/auth/errors.js';
-import {
   DiscoveredSignInRequired,
+  publicClientMetadata,
   type DiscoveredOAuth,
   type DiscoveredOAuthState,
 } from '../../ports/discovered.ts';
 import { publicHttps, safeRemoteFetch } from './remote.ts';
+
+async function importMcpAuth() {
+  const [client, errors, types] = await Promise.all([
+    import('@modelcontextprotocol/sdk/client/auth.js'),
+    import('@modelcontextprotocol/sdk/server/auth/errors.js'),
+    import('@modelcontextprotocol/sdk/types.js'),
+  ]);
+  return { ...client, ...errors, protocolVersion: types.LATEST_PROTOCOL_VERSION };
+}
+
+let mcpAuthPromise: ReturnType<typeof importMcpAuth> | undefined;
+
+function loadMcpAuth() {
+  mcpAuthPromise ??= importMcpAuth().catch((error) => {
+    mcpAuthPromise = undefined;
+    throw error;
+  });
+  return mcpAuthPromise;
+}
 
 const publicSignIn = async (link: string) => (await publicHttps(link)).url.href;
 
@@ -40,22 +52,47 @@ export function createDiscoveredOAuth(
           : {}),
       });
     };
+  async function challenge(endpoint: string, signal: AbortSignal) {
+    const { protocolVersion, extractWWWAuthenticateParams } = await loadMcpAuth();
+    const response = await bound(signal)(endpoint, {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(5000),
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 0,
+        method: 'initialize',
+        params: { protocolVersion, capabilities: {}, clientInfo: { name: 'Nod', version: '1' } },
+      }),
+    }).catch(() => undefined);
+    signal.throwIfAborted();
+    if (!response) return;
+    await response.body?.cancel().catch(() => {});
+    if (response.status === 401) return extractWWWAuthenticateParams(response).resourceMetadataUrl;
+  }
+
   async function run(
     endpoint: string,
     saved: DiscoveredOAuthState,
-    options: { state?: string; code?: string },
+    options: {
+      state?: string;
+      code?: string;
+      resourceMetadataUrl?: URL;
+      clientMetadataUrl?: string;
+    },
     signal?: AbortSignal,
   ) {
     signal?.throwIfAborted();
     let url: string | undefined;
     const provider: OAuthClientProvider = {
       redirectUrl: saved.redirectUri,
+      clientMetadataUrl: options.clientMetadataUrl,
       clientMetadata: {
-        client_name: 'Nod',
-        redirect_uris: [saved.redirectUri],
-        grant_types: ['authorization_code', 'refresh_token'],
-        response_types: ['code'],
-        token_endpoint_auth_method: 'none',
+        ...publicClientMetadata(saved.redirectUri),
         ...(saved.scope ? { scope: saved.scope } : {}),
       },
       state: () => options.state ?? '',
@@ -84,8 +121,10 @@ export function createDiscoveredOAuth(
       },
       discoveryState: () => saved.discovery as unknown as OAuthDiscoveryState | undefined,
     };
+    const { auth } = await loadMcpAuth();
     const result = await auth(provider, {
       serverUrl: endpoint,
+      resourceMetadataUrl: options.resourceMetadataUrl,
       ...(options.code ? { authorizationCode: options.code } : {}),
       ...(saved.scope ? { scope: saved.scope } : {}),
       fetchFn: bound(signal),
@@ -94,7 +133,8 @@ export function createDiscoveredOAuth(
   }
 
   return {
-    async begin(endpoint, redirectUri, state, scope, clientId, metadata) {
+    async begin(endpoint, redirectUri, state, scope, clientId, source = { kind: 'mcp' }) {
+      const metadata = source.kind === 'http' ? source.metadata : undefined;
       const saved: DiscoveredOAuthState = {
         redirectUri,
         ...(scope ? { scope } : {}),
@@ -115,7 +155,15 @@ export function createDiscoveredOAuth(
             }
           : {}),
       };
-      const result = await run(endpoint, saved, { state }, AbortSignal.timeout(30_000));
+      const signal = AbortSignal.timeout(30_000);
+      const discovery =
+        source.kind === 'mcp'
+          ? {
+              resourceMetadataUrl: await challenge(endpoint, signal),
+              clientMetadataUrl: source.clientMetadataUrl,
+            }
+          : undefined;
+      const result = await run(endpoint, saved, { state, ...discovery }, signal);
       if (result.result !== 'REDIRECT' || !result.url)
         throw new Error('The service did not provide a sign-in link.');
       return { url: await signInLink(result.url), saved };
@@ -133,6 +181,13 @@ export function createDiscoveredOAuth(
       signal?.throwIfAborted();
       const timeout = AbortSignal.timeout(30_000);
       const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
+      const {
+        refreshAuthorization,
+        OAuthError,
+        ServerError,
+        TemporarilyUnavailableError,
+        TooManyRequestsError,
+      } = await loadMcpAuth();
       const tokens = await refreshAuthorization(discovery.authorizationServerUrl, {
         metadata: discovery.authorizationServerMetadata as OAuthMetadata | undefined,
         clientInformation: clientInformation as OAuthClientInformationMixed,
