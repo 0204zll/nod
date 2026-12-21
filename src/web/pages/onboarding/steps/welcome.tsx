@@ -84,7 +84,20 @@ export function Welcome({
             <DataSharing className="ob-link" usage traces={traces?.enabled} />
           </p>
         )}
-        <Button onClick={onNext}>{actionLabel}</Button>
+        <div className="ob-welcome-start">
+          <p className="ob-welcome-terms">
+            By clicking {actionLabel}, you agree to the{' '}
+            <a className="ob-link" href={legalLinks.terms} target="_blank" rel="noreferrer">
+              Nod Terms of Use
+            </a>
+            . Our{' '}
+            <a className="ob-link" href={legalLinks.privacy} target="_blank" rel="noreferrer">
+              Privacy Policy
+            </a>{' '}
+            explains how Nod uses data.
+          </p>
+          <Button onClick={onNext}>{actionLabel}</Button>
+        </div>
       </div>
       {note && <WelcomeNote />}
     </section>
