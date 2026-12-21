@@ -1,10 +1,10 @@
 {
-  "version": "0.10.9",
-  "previousTag": "nod-v0.10.8",
-  "source": "116133938f00d54f1c31665d6cf0918078749297",
-  "highlights": "## 🗂️ Everything Nod makes, in one place\n\nThe new **Artifacts** screen keeps every page, document, slide deck, spreadsheet and image Nod shares with you. Search, sort and filter by type. When Nod shares an updated file, it saves a new version. Download pages as PDF and spreadsheets as CSV or Excel.\n\nNod also makes better-designed pages, such as specs, runbooks, weekly updates and meeting notes, with light and dark themes.\n\n## Also in this release\n\n- **Memory:** Nod remembers facts and preferences you mention without being asked, and saves what it learns from multi-step work.\n- **Scheduled page:** Your schedules show first. Finished tasks stay collapsed below them.\n- **Sign-in:** \"Continue with Google\" and other sign-in popups now work in the browser handoff.\n- **Language:** A running task replies in the language of your latest message.\n- **Notification rules:** Nod tells you about new changes your rule asks for, instead of saving them silently.",
+  "version": "0.11.1",
+  "previousTag": "nod-v0.11.0",
+  "source": "4dd67a43b4e5440431589ecda1382ad3b49ea576",
+  "highlights": "## 📱 Message Nod from your phone\n\nAfter your first answer in the main chat, Nod can offer to connect WhatsApp or Telegram. Choose a service to start setup. Select **Not now** to skip the offer and connect later in **Channels**.\n\n## Remove a Nod from Settings\n\nOpen a Nod’s **Settings** tab and select **Remove** at the bottom. Review what will change before you confirm. Removing a Nod stops its work and deletes its schedules. You keep its workspace files and saved notes.\n\n## Also in this release\n\n- **Schedules** with incomplete instructions now pause. Open **Scheduled**, check the instructions and save them before you resume.\n- **Long requests** can continue past 30 minutes while Nod makes progress. Each request has a four-hour limit.\n- **Setup** can replace a partial download when the server sends the full file. On Windows, Nod can unpack your private computer on the drive you chose.\n- **Browser pages** open while images load. On a phone or tablet, tap the page to open the keyboard.\n- **WhatsApp** can finish pairing after a reconnect. WhatsApp and Telegram can then send replies that were waiting.",
   "video": {
-    "url": "https://github.com/user-attachments/assets/208d0f39-36b8-4d7f-af4a-c5e6d8247a2b",
-    "releaseSha256": "71bc4cb2d11863a2e9416d31cb7816d729b7657de813422f785afd6c37a07734"
+    "url": "https://github.com/user-attachments/assets/adc868c1-af5b-4de0-b0cd-4fee4ad77274",
+    "releaseSha256": "eea64f6536b0b446986ce7465c444c715b88c42f8365ee05103bc341f824bc41"
   }
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, LockKeyhole, Maximize2, Minimize2, RotateCw } from './icons';
+import { ArrowLeft, Keyboard, LockKeyhole, Maximize2, Minimize2, RotateCw } from './icons';
 import type { BrowserHandoffInput } from '../../shared/browser-handoff';
 import { ApiError, api, apiStream, errorMessage } from '../lib/api';
 import { browserFrames } from '../lib/browser-frames';
@@ -58,6 +58,10 @@ export function BrowserHandoff({
   onKeep?(keep: boolean): void;
 }) {
   const screen = useRef<HTMLDivElement>(null);
+  const keyboard = useRef<HTMLTextAreaElement>(null);
+  const typed = useRef('');
+  const drag = useRef<{ x: number; y: number } | null>(null);
+  const [touch] = useState(() => window.matchMedia('(any-pointer: coarse)').matches);
   const dialog = useRef<HTMLDivElement>(null);
   const pending = useRef<BrowserHandoffInput[]>([]);
   const sending = useRef<Promise<void> | null>(null);
@@ -73,7 +77,7 @@ export function BrowserHandoff({
     resolve: () => void;
     reject: (reason: unknown) => void;
   } | null>(null);
-  const pressed = useRef<{ x: number; y: number; button: (typeof buttons)[number] } | null>(null);
+  const pressed = useRef<(typeof buttons)[number] | null>(null);
   const pasteFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pasteToken = useRef(0);
   const [attempt, setAttempt] = useState(0);
@@ -216,35 +220,88 @@ export function BrowserHandoff({
     void flush().catch(() => {});
   }
 
-  function point(event: React.MouseEvent<HTMLImageElement>) {
-    const element = event.currentTarget;
+  function zoom(element: HTMLImageElement) {
     const box = element.getBoundingClientRect();
     if (!box.width || !box.height || !naturalSize.width || !naturalSize.height) return null;
-    const scale = Math.min(box.width / naturalSize.width, box.height / naturalSize.height);
+    return {
+      box,
+      scale: Math.min(box.width / naturalSize.width, box.height / naturalSize.height),
+    };
+  }
+
+  function point(element: HTMLImageElement, clientX: number, clientY: number, clamp = false) {
+    const shown = zoom(element);
+    if (!shown) return null;
+    const { box, scale } = shown;
     const width = naturalSize.width * scale;
     const height = naturalSize.height * scale;
-    const x = (event.clientX - box.left - (box.width - width) / 2) / width;
-    const y = (event.clientY - box.top - (box.height - height) / 2) / height;
+    const x = (clientX - box.left - (box.width - width) / 2) / width;
+    const y = (clientY - box.top - (box.height - height) / 2) / height;
+    if (clamp) return { x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) };
     return x < 0 || x > 1 || y < 0 || y > 1 ? null : { x, y };
   }
 
+  function forget() {
+    typed.current = '';
+    if (keyboard.current) keyboard.current.value = '';
+  }
+
+  function retype(next: string) {
+    const before = Array.from(typed.current);
+    const after = Array.from(next);
+    let same = 0;
+    while (same < before.length && same < after.length && before[same] === after[same]) same++;
+    for (let index = same; index < before.length; index++) queue({ type: 'key', key: 'Backspace' });
+    const text = after.slice(same).join('');
+    if (text) queue({ type: 'text', text });
+    typed.current = next;
+  }
+
+  function typing(event: React.FormEvent<HTMLTextAreaElement>) {
+    if ((event.nativeEvent as InputEvent).isComposing) return;
+    const field = event.currentTarget;
+    const [line, ...rest] = field.value.split('\n');
+    retype(line);
+    if (rest.length) {
+      queue({ type: 'key', key: 'Enter' });
+      return forget();
+    }
+    if (!touch || line.length > 64) forget();
+  }
+
+  function showKeyboard() {
+    keyboard.current?.blur();
+    keyboard.current?.focus();
+  }
+
   function mouse(event: React.MouseEvent<HTMLImageElement>, kind: 'move' | 'down' | 'up') {
-    const at = point(event);
     const button = buttons[event.button];
     if (kind !== 'move' && !button) return event.preventDefault();
+    if (!live || returning || loading) return;
+    if (kind === 'up') {
+      if (pressed.current === button) release(event);
+      return;
+    }
+    const at = point(event.currentTarget, event.clientX, event.clientY);
     if (!at) return;
     if (kind === 'down') {
-      screen.current?.focus();
-      pressed.current = { ...at, button };
+      event.preventDefault();
+      if (keyboard.current && document.activeElement === keyboard.current)
+        retype(keyboard.current.value);
+      forget();
+      if (document.activeElement !== keyboard.current)
+        screen.current?.focus({ preventScroll: true });
+      pressed.current = button;
     }
-    if (kind === 'up') pressed.current = null;
     queue({ type: 'mouse', event: kind, ...at, ...(kind === 'move' ? {} : { button }) });
   }
 
-  function release() {
-    const held = pressed.current;
+  function release(event: React.MouseEvent<HTMLImageElement>) {
+    const button = pressed.current;
+    if (!button) return;
     pressed.current = null;
-    if (held) queue({ type: 'mouse', event: 'up', x: held.x, y: held.y, button: held.button });
+    const at = point(event.currentTarget, event.clientX, event.clientY, true);
+    if (at) queue({ type: 'mouse', event: 'up', ...at, button });
   }
 
   function copy() {
@@ -267,7 +324,15 @@ export function BrowserHandoff({
   }
 
   function key(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (event.target !== event.currentTarget) return;
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (event.target !== event.currentTarget) {
+      if (event.target !== keyboard.current) return;
+      if (namedKeys.has(event.key)) {
+        if (event.altKey || event.ctrlKey || event.metaKey) return event.preventDefault();
+        if (event.key === 'Backspace' && keyboard.current?.value) return;
+        forget();
+      } else if ((!event.ctrlKey && !event.metaKey) || event.getModifierState('AltGraph')) return;
+    }
     const mac = /Mac|iPhone|iPad/.test(window.navigator.platform);
     if (
       event.key.length === 1 &&
@@ -408,6 +473,8 @@ export function BrowserHandoff({
     };
     setLive(false);
     setShown(false);
+    pressed.current = null;
+    setOrigin(undefined);
     setFrame('');
     void apiStream(
       `/api/browser-handoff/stream?turnId=${encodeURIComponent(turnId)}&view=${viewId}`,
@@ -441,7 +508,11 @@ export function BrowserHandoff({
             { turnId, view: viewId },
             signal,
           );
-          if (!signal?.aborted) setOrigin(acknowledged.origin);
+          if (signal?.aborted) return;
+          setOrigin(acknowledged.origin);
+          setLive(true);
+          setShown(true);
+          setFailures(0);
         });
       },
     )
@@ -510,9 +581,50 @@ export function BrowserHandoff({
         deltaY: Math.round(event.deltaY * scale),
       });
     };
+    const touchStart = (event: TouchEvent) => {
+      const [finger] = event.touches;
+      drag.current = null;
+      if (event.touches.length !== 1 || !(event.target instanceof HTMLImageElement)) return;
+      drag.current = { x: finger.clientX, y: finger.clientY };
+    };
+    const touchMove = (event: TouchEvent) => {
+      const from = drag.current;
+      const [finger] = event.touches;
+      if (!from || event.touches.length !== 1 || !(event.target instanceof HTMLImageElement))
+        return;
+      const shown = zoom(event.target);
+      if (!shown) return;
+      const deltaX = Math.round((from.x - finger.clientX) / shown.scale);
+      const deltaY = Math.round((from.y - finger.clientY) / shown.scale);
+      if (!deltaX && !deltaY) return;
+      const at = point(event.target, finger.clientX, finger.clientY);
+      if (at) queue({ type: 'mouse', event: 'move', ...at });
+      queue({ type: 'wheel', deltaX, deltaY });
+      drag.current = { x: from.x - deltaX * shown.scale, y: from.y - deltaY * shown.scale };
+    };
+    const touchEnd = () => {
+      drag.current = null;
+    };
+    const erase = (event: InputEvent) => {
+      const field = keyboard.current;
+      if (!field || event.target !== field || field.value || event.isComposing) return;
+      if (event.inputType.startsWith('delete')) queue({ type: 'key', key: 'Backspace' });
+    };
     element.addEventListener('wheel', wheel, { passive: false });
-    return () => element.removeEventListener('wheel', wheel);
-  }, [closed, live, expanded, loading, returning]);
+    element.addEventListener('touchstart', touchStart, { passive: true });
+    element.addEventListener('touchmove', touchMove, { passive: true });
+    element.addEventListener('touchend', touchEnd);
+    element.addEventListener('touchcancel', touchEnd);
+    element.addEventListener('beforeinput', erase);
+    return () => {
+      element.removeEventListener('wheel', wheel);
+      element.removeEventListener('touchstart', touchStart);
+      element.removeEventListener('touchmove', touchMove);
+      element.removeEventListener('touchend', touchEnd);
+      element.removeEventListener('touchcancel', touchEnd);
+      element.removeEventListener('beforeinput', erase);
+    };
+  }, [closed, live, expanded, loading, returning, naturalSize]);
 
   useEffect(() => {
     if (closed) return;
@@ -622,6 +734,18 @@ export function BrowserHandoff({
         onKeyDown={key}
         onPaste={paste}
       >
+        <textarea
+          ref={keyboard}
+          className="browser-handoff-keyboard"
+          aria-label="Type in Nod's browser"
+          tabIndex={-1}
+          autoCapitalize="off"
+          autoComplete="off"
+          autoCorrect="off"
+          spellCheck={false}
+          onInput={typing}
+          onCompositionEnd={typing}
+        />
         {!unavailable && (
           <img
             key={attempt}
@@ -631,9 +755,6 @@ export function BrowserHandoff({
             hidden={!shown}
             onLoad={(event) => {
               if (imageLoad.current?.url !== event.currentTarget.src) return;
-              setLive(true);
-              setShown(true);
-              setFailures(0);
               const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
               setNaturalSize((size) =>
                 size.width === width && size.height === height ? size : { width, height },
@@ -648,6 +769,22 @@ export function BrowserHandoff({
             onMouseDown={(event) => mouse(event, 'down')}
             onMouseUp={(event) => mouse(event, 'up')}
             onMouseLeave={release}
+            onClick={(event) => {
+              if (
+                !live ||
+                busy ||
+                !keyboard.current ||
+                !point(event.currentTarget, event.clientX, event.clientY)
+              )
+                return;
+              const pointer = (event.nativeEvent as PointerEvent).pointerType;
+              const tapped = pointer
+                ? pointer === 'touch'
+                : window.matchMedia('(pointer: coarse)').matches;
+              (tapped || !touch ? keyboard.current : screen.current)?.focus({
+                preventScroll: true,
+              });
+            }}
             onContextMenu={(event) => event.preventDefault()}
           />
         )}
@@ -700,6 +837,18 @@ export function BrowserHandoff({
           >
             <RotateCw size={16} className={loading ? 'spin' : undefined} />
           </Button>
+          {touch && (
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={showKeyboard}
+              disabled={!live || busy}
+              aria-label="Keyboard"
+              title="Keyboard"
+            >
+              <Keyboard size={16} />
+            </Button>
+          )}
         </div>
         <span>
           {paused

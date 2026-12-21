@@ -39,6 +39,7 @@ export interface InboundMessage {
   text: string;
   attachments?: MessagingAttachment[];
   replyToMessageId?: string;
+  quotesUnknownNod?: boolean;
   sentAt: Date;
 }
 
@@ -106,7 +107,6 @@ export interface MessagingWebhookResult {
 
 export interface MessagingTransport {
   channels: MessagingChannel[];
-  canDeliverLiteral?(input: { channelId: string; text: string; literal: string }): boolean;
   onInput?(listener: () => void): void;
   link?(request: ChannelPairingRequest): void;
   pairing?(): Promise<ChannelLinkStatus>;
