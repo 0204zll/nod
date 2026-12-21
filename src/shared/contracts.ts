@@ -46,6 +46,9 @@ export type AgentReactionResult =
       reason: 'already_reacted' | 'unavailable' | 'unsupported' | 'delivery_failed';
     };
 export interface Message {
+  speakerBotId?: string | null;
+  speakerName?: string | null;
+  mentions?: BotMention[] | null;
   id: string;
   role: 'user' | 'assistant';
   text: string;
@@ -316,6 +319,7 @@ export type TaskStatus = z.infer<typeof taskStatus>;
 export type TaskWait = z.infer<typeof taskWait>;
 export type Task = z.infer<typeof task>;
 export type TaskDetail = z.infer<typeof taskDetail>;
+export type BotMention = { botId: string; name: string; offset: number; displayOffset?: number };
 export interface WorkspaceCommand {
   id: string;
   command: string;

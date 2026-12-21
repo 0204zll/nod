@@ -817,6 +817,23 @@ test('final visual delivery finishes only for a new delivered result', async () 
   }
 });
 
+test('a task finished by a visual alone never reports its title as the result', async () => {
+  const visual: Presentation = {
+    version: 1,
+    type: 'diagram',
+    title: 'Synthetic result',
+    sources: [],
+    nodes: [{ id: 'one', label: 'Synthetic node' }],
+    edges: [],
+  };
+  const { result } = await taskFixture(async (tools, emit) => {
+    await call(tools, 'send_message', { text: '', presentation: visual, intent: 'final' });
+    emit({ type: 'final', text: '' });
+  });
+  assert.equal(result.status, 'succeeded');
+  assert.equal(result.completed, undefined);
+});
+
 test('an owner message steered during final delivery keeps the newer request active', async () => {
   const queued = [{ id: randomUUID(), text: 'Include the second fact.', attachments: [] }];
   const delivered: string[] = [];
@@ -2907,6 +2924,53 @@ test('browser_run executes multi-step scripts with isolation, Trust checks, diff
       );
       assert.match(cyclicLog, /safe/);
       assert.match(cyclicLog, /\[unserializable\]/);
+      const actedBeforeChain = acted.length;
+      const chained = text(
+        await call(tools, 'browser_run', {
+          code: `
+            page.scroll('down').then(() => page.fill('#chained-fill', 'Synthetic chained'));
+            return 'chain started';
+          `,
+        }),
+      );
+      assert.match(chained, /chain started/);
+      const chainedActs = acted.slice(actedBeforeChain);
+      assert.deepEqual(
+        chainedActs.map((entry) => entry.action),
+        ['scroll', 'fill'],
+      );
+      assert.equal(chainedActs[1]?.target, '#chained-fill');
+      await assert.rejects(
+        call(tools, 'browser_run', {
+          code: `
+            page.fill('#broken', 'Synthetic unawaited');
+            return 'script finished';
+          `,
+        }),
+        /Synthetic browser failure/,
+      );
+      await assert.rejects(
+        call(tools, 'browser_run', {
+          code: `
+            page.fill('#unserializable', 1n);
+            return 'script finished';
+          `,
+        }),
+        /serialize a BigInt/,
+      );
+      const lateHandled = text(
+        await call(tools, 'browser_run', {
+          code: `
+            const failing = page.fill('#unserializable', 1n);
+            await page.scroll('down');
+            try {
+              await failing;
+            } catch {}
+            return 'handled later';
+          `,
+        }),
+      );
+      assert.match(lateHandled, /handled later/);
       const actedBeforeThrow = acted.length;
       await assert.rejects(
         call(tools, 'browser_run', {
