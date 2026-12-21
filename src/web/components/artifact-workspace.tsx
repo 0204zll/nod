@@ -33,9 +33,13 @@ export function ArtifactWorkspace({
   className,
   children,
   aside,
+  fullView,
+  besideLabel,
   onArtifactSaved,
 }: {
   files: ImagePreview[];
+  fullView?: boolean;
+  besideLabel?: string;
   className: string;
   children: ReactNode;
   aside?: ReactNode;
@@ -186,6 +190,8 @@ export function ArtifactWorkspace({
         {Drawer && displayed && (
           <Drawer
             visible={Boolean(current)}
+            fullView={fullView}
+            besideLabel={besideLabel}
             items={items}
             current={displayed}
             onSelect={(id) => setState({ id, source: state?.source })}
