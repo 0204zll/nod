@@ -1,10 +1,10 @@
 {
-  "version": "0.10.11",
-  "previousTag": "nod-v0.10.10",
-  "source": "f0eb06fc2664d0a9e66c860c44c5997dbced0f98",
-  "highlights": "## 📅 Clearer schedule approvals and run costs\n\nWhen Nod suggests a schedule, the approval now reads in plain language instead of raw settings. Approving saves the schedule for reading and drafting. Actions like sending or booking still need your own instruction or standing rule.\n\nSchedule confirmations now appear as a short message instead of a card. Recurring schedules also show the expected cost of one run beside the monthly estimate.\n\n## 🛠️ Clearer error notices in chat\n\nWhen a schedule misses a run or a model request fails, Nod explains the cause in one sentence with a direct action button, such as **Add credits**, **Reconnect**, **Choose another model**, **Try again**, or **Send report**. Open **Details** if you want the full error.\n\n## Also in this release\n\n- **Connected apps first:** When you ask about one of your accounts, Nod now tries your connected app or offers to connect it before opening the website.\n- **Right-to-left languages and onboarding:** Messages in Arabic, Hebrew, and other right-to-left scripts align right to left. First-week starter ideas now try to match your chat language.\n- **Chat and info cards:** Opening a reply notification no longer shows **Return to previous position** when you are already at the bottom. Long values in info cards stack cleanly.\n- **Stability and Windows updates:** Better recovery after local engine or browser disconnects, accent-tolerant saved-login search, and Windows updates that roll back cleanly if an install is interrupted.",
+  "version": "0.11.1",
+  "previousTag": "nod-v0.11.0",
+  "source": "4dd67a43b4e5440431589ecda1382ad3b49ea576",
+  "highlights": "## 📱 Message Nod from your phone\n\nAfter your first answer in the main chat, Nod can offer to connect WhatsApp or Telegram. Choose a service to start setup. Select **Not now** to skip the offer and connect later in **Channels**.\n\n## Remove a Nod from Settings\n\nOpen a Nod’s **Settings** tab and select **Remove** at the bottom. Review what will change before you confirm. Removing a Nod stops its work and deletes its schedules. You keep its workspace files and saved notes.\n\n## Also in this release\n\n- **Schedules** with incomplete instructions now pause. Open **Scheduled**, check the instructions and save them before you resume.\n- **Long requests** can continue past 30 minutes while Nod makes progress. Each request has a four-hour limit.\n- **Setup** can replace a partial download when the server sends the full file. On Windows, Nod can unpack your private computer on the drive you chose.\n- **Browser pages** open while images load. On a phone or tablet, tap the page to open the keyboard.\n- **WhatsApp** can finish pairing after a reconnect. WhatsApp and Telegram can then send replies that were waiting.",
   "video": {
-    "url": "https://github.com/user-attachments/assets/094c8404-ab60-4293-a420-9811178bdc70",
-    "releaseSha256": "c65d6f6bc55a74bdfad31cb9bd1282a6586de6dad33bee0f43d1513322ba3c4a"
+    "url": "https://github.com/user-attachments/assets/adc868c1-af5b-4de0-b0cd-4fee4ad77274",
+    "releaseSha256": "eea64f6536b0b446986ce7465c444c715b88c42f8365ee05103bc341f824bc41"
   }
 }

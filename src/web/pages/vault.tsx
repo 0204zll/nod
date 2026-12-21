@@ -1,4 +1,3 @@
-import { PageTitle } from '../components/page-title';
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { ActionMenu, ActionMenuItem } from '../components/action-menu';
 import { ChevronRight, CreditCard, Globe, Import, KeyRound, Plus } from '../components/icons';
@@ -12,7 +11,7 @@ import { formatCardExpiry, VaultItemForm } from '../components/vault-item-form';
 import { VaultCardPayments } from '../components/vault-card';
 import { VaultImportDialog } from '../components/vault-import-dialog';
 import { originLabel } from '../lib/vault-name';
-import { cn } from '../lib/utils';
+import { clsx as cn } from 'clsx';
 import { Loading, Notice, SearchField } from '../components/ui';
 
 function subtitle(item: VaultListEntry) {
@@ -55,7 +54,17 @@ export function Vault({ hidden = false }: { hidden?: boolean }) {
   const returnFromImportMenu = useRef(false);
   const items = entries ?? [];
   const empty = Boolean(entries) && !items.length;
-  const split = !phone && !empty;
+  const [root, setRoot] = useState<HTMLDivElement | null>(null);
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    if (!root || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width) setNarrow(entry.contentRect.width < 640);
+    });
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [root]);
+  const split = !phone && !narrow && !empty;
   const deferredQuery = useDeferredValue(query);
   const indexed = useMemo(
     () =>
@@ -132,7 +141,7 @@ export function Vault({ hidden = false }: { hidden?: boolean }) {
   }
 
   function closeDetail() {
-    if (split) return;
+    if (split) return false;
     if (backToUsage) {
       setChosen(false);
       setSelectedId(null);
@@ -241,6 +250,7 @@ export function Vault({ hidden = false }: { hidden?: boolean }) {
 
   return (
     <div
+      ref={setRoot}
       className={cn(
         'content-page secondary-page vault-page',
         split && 'is-split',
@@ -250,7 +260,6 @@ export function Vault({ hidden = false }: { hidden?: boolean }) {
     >
       {!pageMode && (
         <header className="page-heading secondary-heading">
-          <PageTitle path="/vault" />
           <div className="secondary-heading-actions">
             <ActionMenu
               label="Add to Vault"

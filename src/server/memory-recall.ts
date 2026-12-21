@@ -91,7 +91,7 @@ export function createMemoryRecall(options: {
         delete bounded.audioCaption;
         return bounded;
       });
-    if (!notes.length && !recent.length && !context.relatedConversation?.length) return;
+    if (!notes.length && !context.relatedConversation?.length) return;
     const planDeadline = AbortSignal.timeout(1_000);
     const parsed = planSchema.safeParse(
       options.curator.configured && canContinue()
@@ -147,6 +147,7 @@ export function createMemoryRecall(options: {
           text: message.text.slice(0, 1200),
           at: message.created_at.toISOString(),
           shortened: message.shortened || message.text.length > 1200,
+          ...(message.chat ? { chat: message.chat } : {}),
         });
       }
       if (searches.at(-1)?.query === query) searches.pop();

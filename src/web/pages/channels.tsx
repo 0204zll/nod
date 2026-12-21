@@ -1,4 +1,3 @@
-import { PageTitle } from '../components/page-title';
 import { useEffect, useId, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Collapsible } from '@base-ui/react/collapsible';
@@ -23,10 +22,10 @@ import type { ChannelProvider, ChannelSetupSummary } from '../../shared/contract
 import { telegramState, useChannelSettings } from '../hooks/use-channel-settings';
 import { channelSetupBody, telegramBotUrl } from '../lib/secondary-pages';
 import { formatDateTime } from '../lib/date-format';
+import { Checkbox } from '../components/check-controls';
 import {
   AlertDialog,
   Button,
-  Checkbox,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -578,7 +577,6 @@ export function Channels() {
   return (
     <div className="content-page secondary-page channels-page" ref={page}>
       <header className="page-heading secondary-heading">
-        <PageTitle path="/channels" />
         <p className="channel-runtime-note">
           Nod must be running to receive messages. If Nod runs on this computer, keep the computer
           awake.
