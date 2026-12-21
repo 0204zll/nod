@@ -1,11 +1,12 @@
 import { useEffect, type CSSProperties } from 'react';
 import { DataSharing } from '../../../components/data-sharing';
-import { LockKeyhole, MousePointerClick, ShieldCheck, Sparkles } from '../../../components/icons';
-import { Button } from '../../../components/ui';
+import { LockKeyhole, MousePointerClick, ShieldCheck, Sparkles } from '../../../ui/icons';
+import { Button } from '../../../ui/ui';
 import { appPages } from '../../../../shared/app-links';
 import { desktopRuntimeAvailable } from '../../../lib/desktop';
 import { legalLinks } from '../../../../shared/onboarding';
 import type { StepProps } from '..';
+import './welcome.css';
 
 function differentiators(local: boolean) {
   return [
