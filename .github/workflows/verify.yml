@@ -14,9 +14,7 @@ jobs:
       matrix:
         include:
           - pr: 1748
-            sha: 'cd8bc93dd04dd40e9fa9bdef65ebc6df10593d19'
-          - pr: 2005
-            sha: '8fd5f0067ae86ca363481b1ed13ccfbcc214caca'
+            sha: 'bc70e51657ccb0db5cd3c451e5a2d263507151fb'
     services:
       postgres:
         image: postgres:17-alpine
