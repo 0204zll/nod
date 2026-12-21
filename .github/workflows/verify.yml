@@ -1,24 +1,22 @@
-name: Verify resolved Nod pull requests
+name: Verify Nod wake checks and OpenAPI
 on:
   push:
-    branches: ['verify/open-pr-checks-20261203']
+    branches: ['verify/nod-pr-checks-20261221']
 permissions:
   contents: read
 jobs:
   test:
     name: PR ${{ matrix.pr }} on Linux with PostgreSQL
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         include:
-          - pr: 1683
-            sha: '33dc46b8065d0d1d1252a429e8e3378fe72fb96c'
           - pr: 1748
-            sha: 'b53ef6553d75723f3b3033766867d4e0961b614a'
-          - pr: 1762
-            sha: 'd85e3cbe4ed7963500aee8e586059baccc25ff28'
+            sha: 'cd8bc93dd04dd40e9fa9bdef65ebc6df10593d19'
+          - pr: 2005
+            sha: '8fd5f0067ae86ca363481b1ed13ccfbcc214caca'
     services:
       postgres:
         image: postgres:17-alpine
@@ -40,13 +38,24 @@ jobs:
           ref: ${{ matrix.sha }}
           persist-credentials: false
       - uses: ./.github/actions/setup-node
-      - name: Check changed behavior
+      - name: Confirm revision
+        run: git rev-parse HEAD
+      - name: Compare generated OpenAPI with checked-in JSON
+        if: matrix.pr == 1748
         run: |
-          case '${{ matrix.pr }}' in
-            1683) node --import tsx --test tests/accounts.test.ts tests/pi.test.ts ;;
-            1748) node --import tsx scripts/openapi.ts --check && node --import tsx --test tests/schedules.test.ts ;;
-            1762) node --import tsx --test tests/channel-application.test.ts ;;
-          esac
+          pnpm generate:openapi --check || {
+            pnpm generate:openapi
+            git diff -- docs/public/openapi.json
+            exit 1
+          }
+          pnpm generate:openapi
+          git diff --exit-code -- docs/public/openapi.json
+      - name: Schedule tests
+        if: always() && !cancelled() && matrix.pr == 1748
+        run: node --import tsx --test tests/schedules.test.ts
+      - name: Wake check regression
+        if: matrix.pr == 2005
+        run: node --import tsx --test --test-name-pattern 'one thread runs every turn in order' tests/thread.test.ts
       - name: Check TypeScript
         if: always() && !cancelled()
         run: pnpm exec tsc --noEmit
