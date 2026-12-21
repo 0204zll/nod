@@ -978,6 +978,7 @@
           },
           "timeZone": { "type": "string" },
           "enabled": { "type": "boolean" },
+          "needsInstruction": { "type": "boolean" },
           "revision": {
             "type": "integer",
             "minimum": -9007199254740991,
