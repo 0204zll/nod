@@ -35,6 +35,14 @@ export const phoneOffer = z.object({
 const instant = z.iso.datetime({ offset: true });
 export const taskWait = z.object({ who: z.string(), via: z.string() });
 export const task = z.object({
+  delegation: z
+    .object({
+      messageId: z.string(),
+      resultId: z.string().nullable(),
+      name: z.string(),
+      parentId: z.string().nullable(),
+    })
+    .optional(),
   id: z.uuid(),
   title: z.string(),
   doneWhen: z.string(),
@@ -116,6 +124,7 @@ export const schedule = z.object({
   runAt: instant.nullable(),
   timeZone: z.string(),
   enabled: z.boolean(),
+  needsInstruction: z.boolean().optional(),
   revision: z.int(),
   nextRun: instant.nullable(),
   lastRun: scheduleRun.nullable(),
