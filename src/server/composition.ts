@@ -882,18 +882,23 @@ export function createDefaultAdapters(
   };
 }
 
-function appReadRefusal(error: unknown): { coded: boolean; status: 429 | 503 } | undefined {
-  const refusal = z
+function transientAppFailure(error: unknown): { coded: boolean } | undefined {
+  const failure = z
     .object({
       upstreamStatus: z.number().optional(),
       status: z.number().optional(),
       code: z.string().optional(),
+      reason: z.string().optional(),
     })
     .safeParse(error);
-  if (!refusal.success) return undefined;
-  const status = refusal.data.upstreamStatus ?? refusal.data.status;
-  if (status !== 429 && status !== 503) return undefined;
-  return { coded: connectionCode(refusal.data.code) !== undefined, status };
+  if (!failure.success) return undefined;
+  const status = failure.data.upstreamStatus ?? failure.data.status;
+  const transient =
+    status === undefined
+      ? failure.data.reason === 'timeout' || failure.data.reason === 'unavailable'
+      : status === 429 || (status >= 500 && status <= 599);
+  if (!transient) return undefined;
+  return { coded: connectionCode(failure.data.code) !== undefined };
 }
 
 const devTools = developmentMode && !desktopMode;
@@ -3184,6 +3189,13 @@ async function initializeApplication(
             return false;
           }
         };
+        const isComposioAction =
+          !isLocalFilesAction(action) &&
+          action !== 'CONNECTED_HTTP' &&
+          action !== 'CONNECTED_MCP_CALL' &&
+          action !== 'CONNECTED_CLI';
+        const composioPaused = () =>
+          isComposioAction && Boolean(adapters.integrations.connectionBackoff?.());
         const turnAlreadyCommitted = async () =>
           turnStreamedReply(turn.turnId) || (await turnStartedSideEffect(turn.turnId));
         const scheduledRunActed = () => turnStartedSideEffect(turn.turnId, false);
@@ -3203,13 +3215,13 @@ async function initializeApplication(
               work,
             );
           } catch (error) {
-            const interactiveRefusal =
-              work === 'read' && action !== 'SEARCH_TOOLS' ? appReadRefusal(error) : undefined;
+            const interactiveFailure =
+              work === 'read' && action !== 'SEARCH_TOOLS' ? transientAppFailure(error) : undefined;
             if (
-              interactiveRefusal &&
-              !interactiveRefusal.coded &&
+              interactiveFailure &&
+              !interactiveFailure.coded &&
               !hasWorkspaceFiles(input) &&
-              !adapters.integrations.connectionBackoff?.() &&
+              !composioPaused() &&
               !(await turnAlreadyCommitted()) &&
               (await confirmReadRetryIsReadOnly(input, options.signal, true))
             ) {
@@ -3218,7 +3230,7 @@ async function initializeApplication(
               const fenceToken = runningTurnFence(turn.turnId);
               if (fenceToken === undefined) throw error;
               const verifyBeforeRetryDispatch = async () => {
-                if (adapters.integrations.connectionBackoff?.()) throw error;
+                if (composioPaused()) throw error;
                 await withTurnLock(
                   { turnId: turn.turnId, signal: options.signal, fenceToken },
                   async () => {
@@ -3240,17 +3252,18 @@ async function initializeApplication(
               );
             }
             const scheduledRead = scheduled && work === 'background';
-            const refusal = scheduledRead ? appReadRefusal(error) : undefined;
-            if (!refusal)
+            const failure = scheduledRead ? transientAppFailure(error) : undefined;
+            if (!failure)
               throw scheduledRead && !options.signal?.aborted
                 ? new ScheduledAppReadError(safeIntegrationFailure(error, 2_000), false)
                 : error;
             const unresolved = new ScheduledAppReadError(safeIntegrationFailure(error));
+            const paused = () => !failure.coded && composioPaused();
             if (
-              !refusal.coded ||
+              paused() ||
               hasWorkspaceFiles(input) ||
               (await scheduledRunActed()) ||
-              !(await confirmReadRetryIsReadOnly(input, options.signal, false))
+              !(await confirmReadRetryIsReadOnly(input, options.signal, !failure.coded))
             )
               throw unresolved;
             await awaitScheduledReadRetry(
@@ -3260,7 +3273,7 @@ async function initializeApplication(
             const scheduledFence = runningTurnFence(turn.turnId);
             let retryStopped: ScheduledAppReadError | undefined;
             const verifyBeforeScheduledRetry = async () => {
-              if (scheduledFence === undefined) {
+              if (scheduledFence === undefined || paused()) {
                 retryStopped = unresolved;
                 throw unresolved;
               }
@@ -3291,7 +3304,7 @@ async function initializeApplication(
               if (retryStopped) throw retryStopped;
               throw options.signal?.aborted || retried instanceof ScheduledAppReadError
                 ? retried
-                : appReadRefusal(retried)
+                : transientAppFailure(retried)
                   ? new ScheduledAppReadError(safeIntegrationFailure(retried))
                   : new ScheduledAppReadError(safeIntegrationFailure(retried, 2_000), false);
             }
