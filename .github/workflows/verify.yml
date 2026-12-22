@@ -1,73 +1,66 @@
-name: Verify Nod model routing and chat focus
+name: Check offline subagent selection
 on:
   push:
     branches: ['verify/nod-pr-checks-20261221']
 permissions:
   contents: read
 jobs:
-  test:
-    name: PR ${{ matrix.pr }} on Linux with PostgreSQL
+  component:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - pr: 1768
-            sha: '919d17f6afd44bdf7d85f2560f4b9304f24fc9c3'
-          - pr: 2009
-            sha: 'b765a2c12e731e5269c848c2f71299618216d232'
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: nod
-          POSTGRES_PASSWORD: ci-fixture
-          POSTGRES_DB: nod_ci
-        ports:
-          - 5432:5432
-        options: >-
-          --tmpfs /var/lib/postgresql/data
-          --health-cmd "pg_isready -U nod -d nod_ci"
-          --health-interval 5s --health-timeout 5s --health-retries 12
-    env:
-      TEST_DATABASE_URL: postgresql://nod:ci-fixture@127.0.0.1:5432/nod_ci
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ matrix.sha }}
+          ref: '919d17f6afd44bdf7d85f2560f4b9304f24fc9c3'
           persist-credentials: false
       - uses: ./.github/actions/setup-node
-      - name: Confirm checked out commit
-        run: test "$(git rev-parse HEAD)" = "${{ matrix.sha }}"
-      - name: Run PostgreSQL routing and runtime regressions
-        if: matrix.pr == 1768
+      - name: Test Settings with synthetic model data and a mocked API
         run: |
-          node --import tsx --import ./scripts/css-imports.mjs --test --test-reporter=spec --test-name-pattern 'subagent routes persist independently|work models follow own choices|a subagent returns partial findings|a paused turn cannot start a subagent|a busy work model gets one retry' tests/accounts.test.ts tests/pi.test.ts | tee "$RUNNER_TEMP/routes.log"
-          grep 'subagent routes persist independently' "$RUNNER_TEMP/routes.log"
-          grep 'a subagent returns partial findings' "$RUNNER_TEMP/routes.log"
-          grep -E 'pass [1-9]' "$RUNNER_TEMP/routes.log"
-        shell: bash
-      - name: Run screenshot reply focus regression
-        if: matrix.pr == 2009
-        run: |
-          node --import tsx --import ./scripts/css-imports.mjs --test --test-reporter=spec --test-name-pattern 'chat focuses grouped screenshots' tests/browser.test.ts | tee "$RUNNER_TEMP/focus.log"
-          grep 'chat focuses grouped screenshots' "$RUNNER_TEMP/focus.log"
-          grep -E 'pass [1-9]' "$RUNNER_TEMP/focus.log"
-        shell: bash
-      - name: Check TypeScript
-        if: always() && !cancelled()
-        run: pnpm exec tsc --noEmit
-      - name: Check formatting and lint
-        if: always() && !cancelled()
-        run: |
-          if [ "${{ matrix.pr }}" = 1768 ]; then
-            files='src/web/components/models.tsx src/web/components/model-targets.ts src/server/models.ts src/server/composition.ts src/shared/models.ts src/server/analytics-events.ts src/ports/agent.ts src/runtime/index.ts tests/accounts.test.ts tests/pi.test.ts'
-          else
-            files='src/web/lib/chat-messages.ts src/web/pages/chat.tsx tests/browser.test.ts'
-          fi
-          pnpm exec oxlint $files
-          pnpm exec prettier --check $files || { pnpm exec prettier --write $files && git diff -- $files; exit 1; }
-      - name: Build client
-        if: matrix.pr == 1768 && !cancelled()
-        run: pnpm exec vite build
+          node --import tsx --import ./scripts/css-imports.mjs --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { JSDOM } from 'jsdom';
+          const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://nod.fixture.invalid/settings/models', pretendToBeVisual: true });
+          const w = dom.window;
+          Object.assign(globalThis, { window: w, document: w.document, IS_REACT_ACT_ENVIRONMENT: true, localStorage: w.localStorage, getComputedStyle: w.getComputedStyle.bind(w), requestAnimationFrame: w.requestAnimationFrame.bind(w), cancelAnimationFrame: w.cancelAnimationFrame.bind(w) });
+          for (const key of ['Node','Element','HTMLElement','HTMLInputElement','HTMLButtonElement','Event','KeyboardEvent','CustomEvent','MutationObserver','NodeFilter','DocumentFragment','ShadowRoot','HTMLFormElement','Document','SVGElement','MouseEvent','PointerEvent','FocusEvent','navigator','NodeList','HTMLCollection','DOMRect']) Object.defineProperty(globalThis, key, { configurable:true, value:w[key] });
+          w.ResizeObserver = globalThis.ResizeObserver = class {observe(){} unobserve(){} disconnect(){}};
+          w.HTMLElement.prototype.scrollIntoView = () => {};
+          w.HTMLElement.prototype.getClientRects = function(){return [{top:0,bottom:40,left:0,right:300}]};
+          w.matchMedia = () => ({matches:false,addEventListener(){},removeEventListener(){},addListener(){},removeListener(){}});
+          const requests=[];
+          let data={connections:[],selection:null,backups:[],routes:{delegate:{connectionId:'offline',modelId:'fixture-missing',effort:'medium'}},delegateUnavailable:true};
+          globalThis.fetch=async(path,init={})=>{
+            if(path==='/api/models') return Response.json(data);
+            if(path==='/api/models/routes'){
+              requests.push([init.method,JSON.parse(init.body)]);
+              data={connections:[],selection:null,routes:{},backups:[]};
+              return Response.json(data);
+            }
+            return Response.json([]);
+          };
+          const {createElement,act}=await import('react');
+          const {createRoot}=await import('react-dom/client');
+          const {ModelSettings}=await import('./src/web/components/models.tsx');
+          const root=createRoot(document.querySelector('#root'));
+          const button=()=>document.querySelector('button[aria-label^="Model for subagents"]');
+          const option=()=>document.querySelector('.model-option-default');
+          async function wait(test,label){
+            for(let n=0;n<80&&!test();n++) await act(async()=>{await new Promise(r=>setTimeout(r,15))});
+            assert.ok(test(),label+' '+document.body.textContent.slice(0,540));
+          }
+          await act(async()=>root.render(createElement(ModelSettings)));
+          await wait(()=>button()&&!button().disabled,'saved delegate row not ready');
+          assert.match(button().textContent,/Model unavailable/);
+          assert.match(document.body.textContent,/Using automatic selection/);
+          assert.ok(!document.body.textContent.includes('fixture-missing'));
+          await act(async()=>button().click());
+          await wait(option,'missing automatic option');
+          assert.match(option().textContent,/Automatic/);
+          await act(async()=>option().click());
+          await wait(()=>!button(),'override did not clear');
+          assert.deepEqual(requests,[['PUT',{lane:'delegate',route:null}]]);
+          await act(async()=>root.unmount());
+          dom.window.close();
+          console.log('PASS: unavailable model, open picker, choose Automatic, clear only delegate with no connections');
+          process.exit(0);
+          JS
