@@ -1058,7 +1058,7 @@ async function initializeApplication(
   await sweepArtifacts();
   const secrets = environmentSecrets(process.env);
   const redactIntegrationFailure = createErrorRedactor(secrets);
-  const safeIntegrationFailure = (error: unknown) => {
+  const safeIntegrationFailure = (error: unknown, limit = 600) => {
     const status =
       (error as { statusCode?: unknown; status?: unknown } | null)?.statusCode ??
       (error as { status?: unknown } | null)?.status;
@@ -1076,7 +1076,7 @@ async function initializeApplication(
         ? `upstream HTTP ${upstream}: `
         : '';
     const message = error instanceof Error ? error.message : String(error);
-    return `${code}${upstreamCode}${publicText(redactIntegrationFailure(message)).slice(0, 600)}`;
+    return `${code}${upstreamCode}${publicText(redactIntegrationFailure(message)).slice(0, limit)}`;
   };
   adapters.models?.onSecrets((values) => {
     for (const value of values) if (!secrets.includes(value)) secrets.push(value);
@@ -3239,8 +3239,12 @@ async function initializeApplication(
                 verifyBeforeRetryDispatch,
               );
             }
-            const refusal = scheduled && work === 'background' ? appReadRefusal(error) : undefined;
-            if (!refusal) throw error;
+            const scheduledRead = scheduled && work === 'background';
+            const refusal = scheduledRead ? appReadRefusal(error) : undefined;
+            if (!refusal)
+              throw scheduledRead && !options.signal?.aborted
+                ? new ScheduledAppReadError(safeIntegrationFailure(error, 2_000), false)
+                : error;
             const unresolved = new ScheduledAppReadError(safeIntegrationFailure(error));
             if (
               !refusal.coded ||
@@ -3254,12 +3258,19 @@ async function initializeApplication(
               options.signal,
             );
             const scheduledFence = runningTurnFence(turn.turnId);
+            let retryStopped: ScheduledAppReadError | undefined;
             const verifyBeforeScheduledRetry = async () => {
-              if (scheduledFence === undefined) throw unresolved;
+              if (scheduledFence === undefined) {
+                retryStopped = unresolved;
+                throw unresolved;
+              }
               await withTurnLock(
                 { turnId: turn.turnId, signal: options.signal, fenceToken: scheduledFence },
                 async () => {
-                  if (await scheduledRunActed()) throw unresolved;
+                  if (await scheduledRunActed()) {
+                    retryStopped = unresolved;
+                    throw unresolved;
+                  }
                 },
               );
             };
@@ -3277,9 +3288,12 @@ async function initializeApplication(
                 verifyBeforeScheduledRetry,
               );
             } catch (retried) {
-              throw appReadRefusal(retried)
-                ? new ScheduledAppReadError(safeIntegrationFailure(retried))
-                : retried;
+              if (retryStopped) throw retryStopped;
+              throw options.signal?.aborted || retried instanceof ScheduledAppReadError
+                ? retried
+                : appReadRefusal(retried)
+                  ? new ScheduledAppReadError(safeIntegrationFailure(retried))
+                  : new ScheduledAppReadError(safeIntegrationFailure(retried, 2_000), false);
             }
           }
         };
@@ -3364,6 +3378,7 @@ async function initializeApplication(
         });
         const result = await approvals.request(turn, action, prepared, {
           allowed: !verdict.confirm,
+          ...(verdict.confirm ? {} : { basis: verdict.basis }),
           admit: options.admit,
           signal: options.signal,
           validate: async (client) => {
