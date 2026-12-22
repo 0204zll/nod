@@ -31,6 +31,10 @@ jobs:
           let data={connections:[],selection:null,backups:[],routes:{delegate:{connectionId:'offline',modelId:'fixture-missing',effort:'medium'}},delegateUnavailable:true};
           globalThis.fetch=async(path,init={})=>{
             if(path==='/api/models') return Response.json(data);
+            if(path==='/api/usage/work'){
+              const usage={input:0,output:0,cacheRead:0,cacheWrite:0,agentUsd:0,otherUsd:0,models:[]};
+              return Response.json({lanes:{chat:usage,schedule:usage,background:usage},schedules:{},tasks:{},own:[]});
+            }
             if(path==='/api/models/routes'){
               requests.push([init.method,JSON.parse(init.body)]);
               data={connections:[],selection:null,routes:{},backups:[]};
