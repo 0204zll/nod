@@ -136,6 +136,12 @@ import type { FlightSearch } from '../ports/flights.ts';
 import { createAgentRuntime } from '../runtime/index.ts';
 import { coreSkills } from '../runtime/prompt.ts';
 import { createApp } from './app.ts';
+import {
+  protectedLegacyRecoveryOutputs,
+  pruneToolOutputs,
+  startToolOutputRetention,
+  toolOutputRetentionMs,
+} from './output-retention.ts';
 import { traceKey } from './access.ts';
 import { createWorkAdmission, createWorkConsumers } from './work-admission.ts';
 import { createWritingStyleLearning } from './writing-style.ts';
@@ -3443,6 +3449,7 @@ async function initializeApplication(
   };
   const developerIds = desktopMode ? new Set<string>() : new Set([ownerId]);
   const turnTraceIds = devTools ? developerIds : new Set<string>();
+  let outputRetention: ReturnType<typeof startToolOutputRetention> | undefined;
   const accountSession = createAccountSession({
     analytics,
     model: () => adapters.model,
@@ -3454,6 +3461,9 @@ async function initializeApplication(
     onboardingMissing: async () => (adapters.model.configured ? null : 'brain'),
     traces: adapters.traces?.available ?? false,
     onTraces: (enabled) => adapters.traces?.configure({ enabled }),
+    onToolOutputRetention: (days) => {
+      if (days > 0) outputRetention?.trigger();
+    },
     updatesEmail: onboardingProfile.available,
     usageContext: async () => {
       const count = async (sql: string) =>
@@ -3507,7 +3517,19 @@ async function initializeApplication(
   adapters.models?.register(app, captureAnalytics);
   proactivity.registerRoutes(app);
 
+  const readRetentionMs = async () =>
+    toolOutputRetentionMs((await localAccounts.read(ownerId)).toolOutputRetentionDays);
+  outputRetention = startToolOutputRetention(async () => {
+    const keep = await protectedLegacyRecoveryOutputs(join(dataRoot, 'sessions'));
+    if (workspace.pruneToolOutputs)
+      return workspace.pruneToolOutputs(readRetentionMs, { signal: closing.signal, keep });
+    const maxAgeMs = await readRetentionMs();
+    return maxAgeMs > 0
+      ? pruneToolOutputs(join(dataRoot, 'workspaces'), maxAgeMs, Date.now(), keep)
+      : 0;
+  }, readRetentionMs);
   app.addHook('preClose', async () => {
+    outputRetention?.stop();
     closing.abort();
     await adapters.models?.close();
   });

@@ -11122,9 +11122,11 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       setAnalyticsClient(client);
       const consent = enabled => configureAnalytics({ enabled, distinctId: 'synthetic-installation', environment: 'development' }, 'web');
       consent(true);
+      const retentionUpdates = [];
       const account = { user: { id: 'synthetic-owner', email: null, name: 'PRIVATE_OWNER', avatarUrl: null },
-        theme: 'system', usageData: true, saving: false, onSettings() {}, async onTheme() {},
-        async onUsageData() {}, async onTraces() {} };
+        theme: 'system', usageData: true, toolOutputRetentionDays: 0, saving: false, onSettings() {}, async onTheme() {},
+        async onUsageData() {}, async onTraces() {},
+        async onToolOutputRetention(days) { retentionUpdates.push(days); account.toolOutputRetentionDays = days; } };
       const root = createRoot(document.querySelector('#root'));
       const settle = async check => {
         for (let i = 0; i < 100 && !check(); i++)
@@ -11155,6 +11157,20 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         await frames();
         assert.equal(settings().length, 8);
         assert.deepEqual([...document.querySelectorAll('.settings-category:not([hidden]) > h2')].map(heading => heading.textContent), ['Privacy & data']);
+        const retentionTrigger = document.querySelector('.settings-privacy [aria-label="Saved tool outputs"]');
+        assert.ok(retentionTrigger, 'Expected Saved tool outputs dropdown');
+        assert.match(retentionTrigger.textContent ?? '', /Never/);
+        await act(async () => retentionTrigger.click());
+        await frames();
+        const retentionOptions = [...document.querySelectorAll('.select-option')].map(el => el.textContent?.trim());
+        assert.deepEqual(retentionOptions, ['Never', '7 days', '30 days', '90 days']);
+        const thirtyDays = [...document.querySelectorAll('.select-option')].find(el => el.textContent?.trim() === '30 days');
+        assert.ok(thirtyDays);
+        await act(async () => thirtyDays.click());
+        await show('Privacy & data', true);
+        await frames();
+        assert.deepEqual(retentionUpdates, [30]);
+        assert.match(document.querySelector('.settings-privacy [aria-label="Saved tool outputs"]')?.textContent ?? '', /30 days/);
         const beforeDisabled = sent.length;
         consent(false);
         await show('Models');
