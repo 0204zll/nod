@@ -1,4 +1,4 @@
-name: Verify Nod wake checks and OpenAPI
+name: Verify Nod model routing and chat focus
 on:
   push:
     branches: ['verify/nod-pr-checks-20261221']
@@ -13,8 +13,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - pr: 1748
-            sha: 'bc70e51657ccb0db5cd3c451e5a2d263507151fb'
+          - pr: 1768
+            sha: '919d17f6afd44bdf7d85f2560f4b9304f24fc9c3'
+          - pr: 2009
+            sha: 'b765a2c12e731e5269c848c2f71299618216d232'
     services:
       postgres:
         image: postgres:17-alpine
@@ -36,24 +38,36 @@ jobs:
           ref: ${{ matrix.sha }}
           persist-credentials: false
       - uses: ./.github/actions/setup-node
-      - name: Confirm revision
-        run: git rev-parse HEAD
-      - name: Compare generated OpenAPI with checked-in JSON
-        if: matrix.pr == 1748
+      - name: Confirm checked out commit
+        run: test "$(git rev-parse HEAD)" = "${{ matrix.sha }}"
+      - name: Run PostgreSQL routing and runtime regressions
+        if: matrix.pr == 1768
         run: |
-          pnpm generate:openapi --check || {
-            pnpm generate:openapi
-            git diff -- docs/public/openapi.json
-            exit 1
-          }
-          pnpm generate:openapi
-          git diff --exit-code -- docs/public/openapi.json
-      - name: Schedule tests
-        if: always() && !cancelled() && matrix.pr == 1748
-        run: node --import tsx --test tests/schedules.test.ts
-      - name: Wake check regression
-        if: matrix.pr == 2005
-        run: node --import tsx --test --test-name-pattern 'one thread runs every turn in order' tests/thread.test.ts
+          node --import tsx --import ./scripts/css-imports.mjs --test --test-reporter=spec --test-name-pattern 'subagent routes persist independently|work models follow own choices|a subagent returns partial findings|a paused turn cannot start a subagent|a busy work model gets one retry' tests/accounts.test.ts tests/pi.test.ts | tee "$RUNNER_TEMP/routes.log"
+          grep 'subagent routes persist independently' "$RUNNER_TEMP/routes.log"
+          grep 'a subagent returns partial findings' "$RUNNER_TEMP/routes.log"
+          grep -E 'pass [1-9]' "$RUNNER_TEMP/routes.log"
+        shell: bash
+      - name: Run screenshot reply focus regression
+        if: matrix.pr == 2009
+        run: |
+          node --import tsx --import ./scripts/css-imports.mjs --test --test-reporter=spec --test-name-pattern 'chat focuses grouped screenshots' tests/browser.test.ts | tee "$RUNNER_TEMP/focus.log"
+          grep 'chat focuses grouped screenshots' "$RUNNER_TEMP/focus.log"
+          grep -E 'pass [1-9]' "$RUNNER_TEMP/focus.log"
+        shell: bash
       - name: Check TypeScript
         if: always() && !cancelled()
         run: pnpm exec tsc --noEmit
+      - name: Check formatting and lint
+        if: always() && !cancelled()
+        run: |
+          if [ "${{ matrix.pr }}" = 1768 ]; then
+            files='src/web/components/models.tsx src/web/components/model-targets.ts src/server/models.ts src/server/composition.ts src/shared/models.ts src/server/analytics-events.ts src/ports/agent.ts src/runtime/index.ts tests/accounts.test.ts tests/pi.test.ts'
+          else
+            files='src/web/lib/chat-messages.ts src/web/pages/chat.tsx tests/browser.test.ts'
+          fi
+          pnpm exec oxlint $files
+          pnpm exec prettier --check $files || { pnpm exec prettier --write $files && git diff -- $files; exit 1; }
+      - name: Build client
+        if: matrix.pr == 1768 && !cancelled()
+        run: pnpm exec vite build
