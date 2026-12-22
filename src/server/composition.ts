@@ -1334,6 +1334,7 @@ async function initializeApplication(
     enqueueTurn,
     refresh,
     ownerChannel: (client) => channels?.ownerChannel(client) ?? Promise.resolve('web'),
+    channelPaired: () => channels?.paired() ?? false,
     firstBrief: {
       connected: async () =>
         (await integrations.connectedApps()).some(({ connectionId }) => Boolean(connectionId)),
@@ -1403,7 +1404,7 @@ async function initializeApplication(
     watchable: (connectionIds, client) => integrations.watchable(connectionIds, client),
     watchState: async (connectionIds) => integrations.watchState(connectionIds),
   });
-  await personal.initialize({ workers: options.workers });
+  await personal.initialize({ workers: false });
   const tasks = createTasks({
     pool,
     ownerId,
@@ -2572,7 +2573,6 @@ async function initializeApplication(
   ) => reactToAssistantMessage(messageId, reaction, wake, userMessages, replyChannel);
   let startThreadConsumers: (() => Promise<void>) | undefined;
   if (options.workers !== false) {
-    if (options.heartbeat !== false) await triage.initializeHeartbeat();
     await initializeMemoryLearning({
       boss,
       consumers,
@@ -3759,6 +3759,10 @@ async function initializeApplication(
       };
       void observeChannels();
     }
+  }
+  if (options.workers !== false) {
+    await personal.startWorkers();
+    if (options.heartbeat !== false) await triage.initializeHeartbeat();
   }
   await startThreadConsumers?.();
   await onboardingSuggestions.initialize();
