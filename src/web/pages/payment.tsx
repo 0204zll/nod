@@ -4,7 +4,7 @@ import { api } from '../lib/api';
 import { originLabel } from '../lib/vault-name';
 import { returnToChat } from '../lib/navigation';
 import { subscribeAppEvents } from '../lib/app-events';
-import { Button, Field, Input, Loading, Notice } from '../components/ui';
+import { Button, Field, Input, Loading, Notice } from '../ui/ui';
 import { BrandMark } from '../components/brand';
 
 type PrivateFormProps = {
@@ -36,18 +36,21 @@ function PrivateFormFrame({
 
 function BackToChat({ onClose }: { onClose?(): void }) {
   return (
-    <Button variant="outline" asChild>
-      <a
-        href="/"
-        onClick={(event) => {
-          if (onClose) {
-            event.preventDefault();
-            onClose();
-          } else returnToChat(event);
-        }}
-      >
-        Back to chat
-      </a>
+    <Button
+      variant="outline"
+      render={
+        <a
+          href="/"
+          onClick={(event) => {
+            if (onClose) {
+              event.preventDefault();
+              onClose();
+            } else returnToChat(event);
+          }}
+        />
+      }
+    >
+      Back to chat
     </Button>
   );
 }
