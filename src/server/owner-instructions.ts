@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import { z } from 'zod';
 import { withdrawnSql } from './turn-chain.ts';
 import { isMessageReaction } from '../shared/emoji.ts';
 import { presentationSchema, presentationText } from '../shared/presentation.ts';
@@ -182,7 +183,15 @@ export async function recentOwnerWords(
   threadId: string,
   requestIds: string[],
   taskId: string | null = null,
+  turnId?: string,
 ) {
+  const currentChat = turnId
+    ? `(SELECT cu.bot_id FROM turns cu WHERE cu.id='${z.uuid().parse(turnId)}'::uuid AND cu.owner_id=$1)`
+    : 'NULL::uuid';
+  const delegated = taskId
+    ? `EXISTS(SELECT 1 FROM tasks d WHERE d.owner_id=$1 AND d.id=$4 AND d.main_message_id IS NOT NULL AND d.bot_id=${currentChat})`
+    : 'false';
+  const chat = `CASE WHEN ${delegated} THEN NULL::uuid ELSE ${currentChat} END`;
   const { rows } = await pool.query<{
     id: string;
     text: string;
@@ -197,7 +206,8 @@ export async function recentOwnerWords(
      visible AS NOT MATERIALIZED (SELECT m.id,m.created_at FROM messages m
          WHERE m.owner_id=$1 AND m.thread_id=$2 AND m.hidden_at IS NULL
            AND (m.role='user' OR (m.role='assistant' AND m.turn_id IS NOT NULL))
-           AND (m.text<>'' OR m.presentation IS NOT NULL)${
+           AND (m.text<>'' OR m.presentation IS NOT NULL)
+           AND m.bot_id IS NOT DISTINCT FROM ${chat}${
              taskId
                ? ''
                : `
@@ -206,7 +216,7 @@ export async function recentOwnerWords(
            }),
      anchors AS (${
        taskId
-         ? 'SELECT t.created_at FROM tasks t WHERE t.id=$4::uuid AND t.owner_id=$1'
+         ? `SELECT CASE WHEN ${delegated} THEN s.created_at ELSE t.created_at END AS created_at FROM tasks t LEFT JOIN messages s ON s.owner_id=t.owner_id AND s.id=t.source_message_id WHERE t.id=$4::uuid AND t.owner_id=$1`
          : 'SELECT m.created_at FROM messages m WHERE m.owner_id=$1 AND m.thread_id=$2 AND m.id=ANY($3::uuid[])'
      }),
      recent AS (${
@@ -243,12 +253,14 @@ export async function recentOwnerWords(
            AND a.created_at>=CASE WHEN m.created_at>=cleared.at THEN cleared.at ELSE '-infinity'::timestamptz END
            AND CASE WHEN a.turn_id IS NULL THEN COALESCE(a.delivered_channel,'web')=u.channel
              ELSE t.channel IS NOT DISTINCT FROM u.channel END
+           AND a.bot_id IS NOT DISTINCT FROM m.bot_id
          ORDER BY a.created_at DESC,a.id DESC LIMIT 1) latest WHERE latest.turn_id IS NOT NULL) implicit ON TRUE
      CROSS JOIN LATERAL (SELECT COALESCE(explicit.id,implicit.id) AS id,COALESCE(explicit.text,implicit.text) AS text,
          CASE WHEN explicit.id IS NOT NULL THEN explicit.presentation ELSE implicit.presentation END AS presentation,
          COALESCE(explicit.withdrawn,implicit.withdrawn) AS withdrawn) r
      WHERE m.owner_id=$1 AND m.thread_id=$2 AND m.role='user' AND m.text<>'' AND m.hidden_at IS NULL
-       AND m.approval_answer IS NULL AND NOT ${withdrawnSql('m')}
+       AND m.approval_answer IS NULL AND NOT ${withdrawnSql('m')} AND (m.bot_id IS NOT DISTINCT FROM ${chat}
+       ${taskId ? `OR (${delegated} AND m.bot_id=${currentChat} AND EXISTS(SELECT 1 FROM turns own WHERE own.owner_id=$1 AND own.task_id=$4 AND (own.id=m.turn_id OR own.message_id=m.id)))` : ''})
        AND m.text NOT IN (SELECT task->>'title' FROM messages offer,jsonb_array_elements(offer.suggestions->'tasks') task
          WHERE offer.owner_id=$1 AND offer.thread_id=$2 AND offer.suggestions IS NOT NULL AND task->>'title' IS NOT NULL)
      ORDER BY m.created_at,m.id`,
@@ -303,7 +315,8 @@ export async function validateInstructionRevision(
 ) {
   if (
     change.chat &&
-    (await ownerChatRevision(pool, ownerId, change.chat.threadId)) !== change.chat.id
+    (await ownerChatRevision(pool, ownerId, change.chat.threadId, change.chat.id)) !==
+      change.chat.id
   )
     throw Object.assign(
       new Error(
@@ -364,14 +377,16 @@ export async function ownerChatRevision(
   pool: Pick<Pool, 'query'>,
   ownerId: string,
   threadId: string,
+  sameChatAs: string | null = null,
 ) {
   return (
     await pool.query<{ id: string }>(
       `SELECT m.id FROM messages m WHERE m.owner_id=$1 AND m.thread_id=$2 AND m.role='user' AND m.hidden_at IS NULL
+    AND m.bot_id IS NOT DISTINCT FROM (SELECT x.bot_id FROM messages x WHERE x.id=$3::uuid AND x.owner_id=$1)
     AND EXISTS (SELECT 1 FROM turns s WHERE s.owner_id=$1 AND s.thread_id=m.thread_id AND s.source='user' AND (s.message_id=m.id OR s.id=m.turn_id))
     AND NOT EXISTS (SELECT 1 FROM turns u WHERE u.owner_id=$1 AND (u.message_id=m.id OR u.id=m.turn_id) AND to_jsonb(u)->>'task_id' IS NOT NULL)
     ORDER BY m.created_at DESC,m.id DESC LIMIT 1`,
-      [ownerId, threadId],
+      [ownerId, threadId, sameChatAs],
     )
   ).rows[0]?.id;
 }

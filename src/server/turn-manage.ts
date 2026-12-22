@@ -10,11 +10,12 @@ import type { createLearnedSkills } from './learned-skills.ts';
 import { limitsInput, type createLedger } from './ledger.ts';
 import type { createMemoryLearning } from './memory-learning.ts';
 import type { createPersonalService } from './personal.ts';
+import type { AddedSkills } from './added-skills.ts';
 import { channelConnected } from './phone-offer.ts';
 import type { createProactivity } from './proactivity.ts';
 import { insertBugReportDraft, withTurnLock, type TurnRef } from './thread.ts';
 import type { createTriage } from './triage.ts';
-import type { createTrust } from './trust.ts';
+import { askedBecause, type createTrust } from './trust.ts';
 
 type ApprovalsService = Awaited<ReturnType<typeof createApprovals>>;
 type TrustService = ReturnType<typeof createTrust>;
@@ -45,6 +46,7 @@ export function createTurnManage(options: {
   triage: TriageService;
   describeModelChoice(input: Record<string, unknown>): Promise<Record<string, unknown> | undefined>;
   learnedSkills: LearnedSkillsService;
+  addedSkills?: Pick<AddedSkills, 'draft'>;
   turnUsedSkills: Map<string, Set<string>>;
   learning: MemoryLearningService;
   getChannels(): ChannelsService | undefined;
@@ -61,6 +63,7 @@ export function createTurnManage(options: {
     triage,
     describeModelChoice,
     learnedSkills,
+    addedSkills,
     turnUsedSkills,
     learning,
     getChannels,
@@ -104,7 +107,7 @@ export function createTurnManage(options: {
         allowed: !verdict.confirm,
         ...(verdict.confirm ? {} : { basis: verdict.basis }),
         admit,
-        details: verdict.confirm ? { reason: verdict.reason } : {},
+        details: verdict.confirm ? askedBecause(verdict) : {},
       });
     }
     if (action === 'limits_update') {
@@ -118,7 +121,7 @@ export function createTurnManage(options: {
         admit,
         details: {
           current: await ledger.limits(),
-          ...(verdict.confirm ? { reason: verdict.reason } : {}),
+          ...(verdict.confirm ? askedBecause(verdict) : {}),
         },
       });
     }
@@ -161,6 +164,7 @@ export function createTurnManage(options: {
         `NOD_${action}`,
         {
           ...input,
+          ...(prepared?.botName ? { botName: prepared.botName } : {}),
           ...(targetModel ? { targetModel } : {}),
           ...(current ? { currentSchedule: current } : {}),
           ...(rule === undefined ? {} : { currentNotificationRule: rule }),
@@ -193,8 +197,9 @@ export function createTurnManage(options: {
             }
           : undefined,
         details: {
+          ...(prepared?.botName ? { botName: prepared.botName } : {}),
           ...(targetModel ? { targetModel } : {}),
-          ...(verdict.confirm ? { reason: verdict.reason } : {}),
+          ...(verdict.confirm ? askedBecause(verdict) : {}),
           ...(current ? { schedule: current } : {}),
           ...(rule === undefined ? {} : { currentNotificationRule: rule }),
           ...(rules === undefined ? {} : { currentRules: rules }),
@@ -215,12 +220,35 @@ export function createTurnManage(options: {
         allowed: !verdict.confirm,
         ...(verdict.confirm ? {} : { basis: verdict.basis }),
         admit,
-        details: verdict.confirm ? { reason: verdict.reason } : {},
+        details: verdict.confirm ? askedBecause(verdict) : {},
+      });
+    }
+    if (action === 'skill_add') {
+      const origin = await turnOrigin(turn.turnId);
+      if (origin?.source !== 'user' || !provenance.sourceMessageId)
+        throw new Error('Only a chat message from the owner can add a skill.');
+      if (!addedSkills) throw new Error('Adding skills is unavailable.');
+      const { action: _action, ...input } = args;
+      const { args: draft, message } = await addedSkills.draft(
+        input,
+        turn,
+        (operation) => withTurnLock(turn.turnId, operation),
+        signal,
+      );
+      return getApprovals().request(turn, 'NOD_skill_add', draft, {
+        ...provenance,
+        signal,
+        admit,
+        presentation: {
+          question: message,
+          action: draft.replaces ? 'Update' : 'Add',
+          decline: 'Cancel',
+        },
       });
     }
     if (action === 'skill_read') {
       const name = String(args.name);
-      const result = await learnedSkills.read(name);
+      const result = await learnedSkills.read(name, turn.chat ? 'bot' : 'nod');
       let used = turnUsedSkills.get(turn.turnId);
       if (!used) {
         used = new Set();
@@ -254,6 +282,8 @@ export function createTurnManage(options: {
         turn.turnId,
         (write) => withTurnLock(turnLock, write),
         signal,
+        'agent',
+        turn.chat ? 'bot' : 'nod',
       );
     }
     await admit?.(false);

@@ -13,7 +13,7 @@ import {
   ModelCatalogError,
   ModelWorkspaceSelectionError,
 } from '../ports/models.ts';
-import { ModelRequestError } from '../ports/agent.ts';
+import { ModelRequestError, type ModelFailure } from '../ports/agent.ts';
 import type { CredentialKeyStore } from '../ports/key-store.ts';
 import type {
   ModelLane,
@@ -25,6 +25,7 @@ import type {
   ModelIssue,
   ModelSelection,
   ModelsResponse,
+  SignInModelProvider,
   WorkKind,
   WorkModel,
 } from '../shared/models.ts';
@@ -56,6 +57,7 @@ import {
 import { createDatabaseModelStore, type ModelRecord, type ModelState } from './model-store.ts';
 import { analyticsModel, snapshotAnalytics, type CaptureAnalytics } from './analytics.ts';
 import type { SettingActor } from './analytics-settings.ts';
+import { modelSignInReasons } from './analytics-events.ts';
 import { logFailure } from './failure-log.ts';
 import { modelFailureReason } from '../shared/model-quota.ts';
 import { createTextRedactor, redactSecretText } from './redaction.ts';
@@ -81,7 +83,12 @@ export const modelSelectionInput = z
     effort: z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']),
   })
   .strict();
-class ConnectionError extends ModelRequestError {}
+class ConnectionError extends ModelRequestError {
+  constructor(message: string, options?: ErrorOptions & { failure?: ModelFailure }) {
+    super(message, options);
+    if (options?.failure) this.failure = options.failure;
+  }
+}
 
 const rates = {
   input: z.number().finite(),
@@ -94,8 +101,41 @@ const modelRates = z.object({
   tiers: z.array(z.object({ ...rates, inputTokensAbove: z.number().nonnegative() })).optional(),
 });
 
+const rate = z.number().nonnegative().max(1_000_000);
+const pricingInput = z.strictObject({
+  modelId: z.string().min(1).max(200),
+  pricing: z
+    .union([
+      z.literal('free'),
+      z.strictObject({ input: rate, output: rate, cacheRead: rate, cacheWrite: rate }),
+    ])
+    .nullable(),
+});
+
+function applyPricing(model: ModelDefinition, pricing: ModelChoice['ownerPricing']) {
+  if (pricing) model.choice.ownerPricing = pricing;
+  else delete model.choice.ownerPricing;
+  model.spec.cost =
+    typeof pricing === 'object' ? pricing : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+}
+
+function keepPricing(previous: ModelRecord | undefined, models: ModelDefinition[]) {
+  if (previous?.provider !== 'compatible') return models;
+  const overrides = new Map(
+    previous.models
+      .filter((model) => model.choice.ownerPricing)
+      .map((model) => [model.choice.id, model]),
+  );
+  for (const model of models) {
+    const old = overrides.get(model.choice.id);
+    if (old && old.spec.baseUrl === model.spec.baseUrl)
+      applyPricing(model, old.choice.ownerPricing);
+  }
+  return models;
+}
+
 function modelPricing(model: ModelDefinition): ModelChoice['pricing'] {
-  if (model.spec.provider === 'compatible') return undefined;
+  if (model.spec.provider === 'compatible' && !model.choice.ownerPricing) return undefined;
   if (model.choice.id === 'openrouter/auto') return 'variable';
   const cost = modelRates.safeParse(model.spec.cost).data;
   if (!cost || (model.spec.provider === 'bifrost' && !cost.output)) return undefined;
@@ -124,7 +164,7 @@ export interface WorkOrigin {
 const workNames = {
   task: 'This task',
   schedule: 'This schedule',
-  lane: { schedule: 'Schedules', background: 'Work Nod starts on its own' },
+  lane: 'Schedules and tasks',
 } as const;
 
 export function endpointAddress(address: string) {
@@ -228,6 +268,12 @@ function sameAccount(
   if (row.managed || row.provider !== provider || row.method !== method) return false;
   const saved = row.credential;
   if (value.type === 'oauth') return saved?.type === 'oauth' && saved.accountId === value.accountId;
+  if (value.type === 'claude_cli')
+    return (
+      saved?.type === 'claude_cli' &&
+      saved.accountId === value.accountId &&
+      saved.configDir === value.configDir
+    );
   if (value.type === 'endpoint') return saved?.type === 'endpoint' && saved.url === value.url;
   return JSON.stringify(saved) === JSON.stringify(value);
 }
@@ -237,6 +283,7 @@ function connectionLabel(provider: ModelProvider, method: ModelMethod, value: Mo
     return `OpenAI · ${openAIRegions[value.region]}`;
   if (provider === 'anthropic' && value.type === 'api_key' && value.workspaceId)
     return value.workspaceId;
+  if (value.type === 'claude_cli') return value.email ?? 'Claude account';
   if (value.type === 'oauth') return value.email ?? 'ChatGPT account';
   if (value.type === 'endpoint') return new URL(value.url).host;
   if (value.type === 'bedrock') return value.region;
@@ -303,13 +350,22 @@ function attention(row: Pick<ModelRecord, 'provider' | 'method' | 'managed' | 's
         : row.method === 'api_key'
           ? `Remove ${name} and add it again in ${appPages['/settings/models']}.`
           : `Reconnect ${name} in ${appPages['/settings/models']}.`,
+    row.status === 'reconnect' ? { failure: { kind: 'authentication' } } : undefined,
   );
 }
 
 const credentialTag = (value: ModelCredential | undefined) =>
   value &&
   createHash('sha256')
-    .update(JSON.stringify(value.type === 'oauth' ? [value.accountId, value.clientId] : value))
+    .update(
+      JSON.stringify(
+        value.type === 'oauth'
+          ? [value.accountId, value.clientId]
+          : value.type === 'claude_cli'
+            ? [value.accountId, value.configDir]
+            : value,
+      ),
+    )
     .digest('hex');
 const failureWindow = (failures: number) =>
   Math.min(120_000 * 3 ** Math.max(0, failures - 1), 6 * 3_600_000);
@@ -325,6 +381,7 @@ export function createModelService(options: {
   keyStore: CredentialKeyStore;
   backend: ModelBackend;
   origin: string;
+  desktop?: boolean;
   bootstrap?: {
     provider: ModelProvider;
     model?: string;
@@ -340,6 +397,7 @@ export function createModelService(options: {
   });
   let analytics: CaptureAnalytics | undefined;
   let requestBudget: ModelAccess['reserve'];
+  let onModelChoiceChanged: (() => void) | undefined;
   const reserve: NonNullable<ModelAccess['reserve']> = async (maximumUsd) => {
     if (!requestBudget) throw new Error('The model request budget is not configured.');
     return requestBudget(maximumUsd);
@@ -349,11 +407,21 @@ export function createModelService(options: {
     method: ModelMethod,
     status: 'connected' | 'disconnected' | 'failed',
     capture = analytics,
+    failure?: { reason: unknown; phase: string },
   ) {
     if (provider === 'elevenlabs') return;
     capture?.({
       event: 'model_connection_changed',
-      properties: { provider, method, status },
+      properties: {
+        provider,
+        method,
+        status,
+        ...(failure && {
+          reason: modelSignInReasons.find((reason) => reason === failure.reason) ?? 'other',
+          phase:
+            failure.phase === 'start' || failure.phase === 'waiting' ? failure.phase : 'completing',
+        }),
+      },
     });
   }
   async function tracked<T>(provider: ModelProvider, method: ModelMethod, save: () => Promise<T>) {
@@ -377,6 +445,7 @@ export function createModelService(options: {
   let checked: string | undefined;
   let pendingCheck: Promise<unknown> | undefined;
   let checkIssue: ModelIssue | undefined;
+  const managedIssues = new Map<ModelProvider, ModelIssue>();
   let checkAlternative: ModelSelection | undefined;
   let initialized = false;
   let selection: ModelSelection | null = null;
@@ -390,7 +459,7 @@ export function createModelService(options: {
   const attempts = new Map<
     string,
     {
-      provider: 'openai' | 'openrouter';
+      provider: SignInModelProvider;
       state: string;
       controller: AbortController;
       complete?(callback: URL): void;
@@ -439,7 +508,7 @@ export function createModelService(options: {
     const values = (
       value.type === 'oauth'
         ? [value.access, value.refresh, value.idToken]
-        : value.key
+        : 'key' in value && value.key
           ? [value.key]
           : []
     ).filter((secret) => typeof secret === 'string' && secret.length > 0 && !secrets.has(secret));
@@ -452,6 +521,8 @@ export function createModelService(options: {
       const value = row.managed ? options.bootstrap?.credentials[row.provider] : saved;
       const tag = credentialTag(value);
       const failed = failures(row, tag).sort(([, a], [, b]) => b.retryAt - a.retryAt);
+      const managedIssue =
+        row.managed && row.status !== 'connected' ? managedIssues.get(row.provider) : undefined;
       return {
         ...row,
         credentialTag: tag,
@@ -464,16 +535,30 @@ export function createModelService(options: {
           : {}),
         ...(failed.length
           ? {
-              issue: { reason: failed[0]![1].reason },
               issues: Object.fromEntries(failed.map(([id, item]) => [id, { reason: item.reason }])),
               retry: Object.fromEntries(failed.map(([id, item]) => [id, item.retryAt])),
             }
           : {}),
+        ...(managedIssue
+          ? { issue: managedIssue }
+          : failed.length
+            ? { issue: { reason: failed[0]![1].reason } }
+            : {}),
       };
     });
+    const previousSelection = selection;
+    const previousRoutes = routes;
     selection = state.selection;
     routes = state.routes;
     backups = state.backups;
+    if (
+      initialized &&
+      (previousSelection?.connectionId !== selection?.connectionId ||
+        previousSelection?.modelId !== selection?.modelId ||
+        previousSelection?.effort !== selection?.effort ||
+        JSON.stringify(previousRoutes) !== JSON.stringify(routes))
+    )
+      onModelChoiceChanged?.();
     checkSelection(state);
     options.changed?.();
   }
@@ -688,8 +773,9 @@ export function createModelService(options: {
       return [{ row, definition, item }];
     });
   }
-  function classificationModel(otherConnections = false) {
-    const selected = selection && { ...selection };
+  function classificationModel(otherConnections = false, choice?: ModelSelection | null) {
+    const base = choice ?? selection;
+    const selected = base && { ...base };
     const current = rows.find((row) => row.id === selected?.connectionId);
     const main = current?.models.find((model) => model.choice.id === selected?.modelId);
     const price = main && modelPricing(main);
@@ -776,7 +862,8 @@ export function createModelService(options: {
       for (const auxiliary of [false, true]) {
         const { definition, companion } = chosen(auxiliary, background);
         const target = companion ?? definition;
-        if (!boundedPrice(modelPricing(target))) return target.choice.name;
+        if (!boundedPrice(modelPricing(target), target.choice.ownerPricing === 'free'))
+          return target.choice.name;
       }
     } catch {
       return;
@@ -817,7 +904,8 @@ export function createModelService(options: {
         ? workNames[work.follows]
         : kind === 'chat'
           ? 'This work'
-          : workNames.lane[kind];
+          : workNames.lane;
+    const verb = name === workNames.lane ? 'use' : 'uses';
     const place =
       work.follows === 'task' || work.follows === 'schedule'
         ? 'choose another model for it in Scheduled'
@@ -825,11 +913,11 @@ export function createModelService(options: {
     if (row && row.status !== 'connected') {
       const reason = attention(row).message;
       return new ConnectionError(
-        `${name} uses a model on a connection that needs attention. ${reason}`,
+        `${name} ${verb} a model on a connection that needs attention. ${reason}`,
       );
     }
     return new ConnectionError(
-      `${name} uses ${row ? `${row.provider} / ` : ''}${work.selection.modelId}, which is no longer available. Reload its models or ${place}.`,
+      `${name} ${verb} ${row ? `${row.provider} / ` : ''}${work.selection.modelId}, which is no longer available. Reload its models or ${place}.`,
     );
   }
   async function read(id: string) {
@@ -839,8 +927,11 @@ export function createModelService(options: {
       if (row.status === 'reconnect') throw attention(row);
       try {
         const current = credential(row);
-        if (current?.type !== 'oauth' || current.expires > Date.now() + 300000)
+        if (current?.type === 'oauth' && current.expires > Date.now() + 300000)
           return { value: current };
+        if (current?.type === 'claude_cli' && (current.checkedAt ?? 0) > Date.now() - 600_000)
+          return { value: current };
+        if (current?.type !== 'oauth' && current?.type !== 'claude_cli') return { value: current };
         const next = await backend.refresh(current);
         remember(next);
         row.credential = next;
@@ -852,6 +943,7 @@ export function createModelService(options: {
             error instanceof ModelAuthError
               ? error.message
               : 'The model service is temporarily unavailable. Try again.',
+            { failure: { kind: 'unavailable' } },
           );
         row.status = 'reconnect';
         return { reconnect: row };
@@ -988,7 +1080,7 @@ export function createModelService(options: {
         provider,
         method,
         label: connectionLabel(provider, method, value),
-        models: working ? previous.models : definitions,
+        models: working ? previous.models : keepPricing(previous, definitions),
         managed,
         status: working ? 'connected' : status,
         requestFailures: previous?.requestFailures,
@@ -1000,28 +1092,25 @@ export function createModelService(options: {
       if (!previous) state.connections.push(row);
       if (state.selection && duplicates.some((item) => item.id === state.selection!.connectionId))
         state.selection = { ...state.selection, connectionId: row.id };
-      selectDefault(state, row);
+      selectDefault(state, row, previous?.models);
       return row.id;
     }, signal);
     await reload();
     return saved;
   }
-  function selectDefault(state: ModelState, row: ModelRecord) {
+  function selectDefault(state: ModelState, row: ModelRecord, previous?: ModelDefinition[]) {
     const { provider, method, models: definitions, id, managed, status } = row;
     const choices = definitions.map((model) => model.choice);
-    const selected = state.selection;
-    const choice = choices.find((model) => model.id === selected?.modelId);
-    if (
-      selected?.connectionId === id &&
-      choice?.efforts.length &&
-      !choice.efforts.includes(selected.effort)
-    )
-      selected.effort = lightestEffort(choice.efforts);
-    for (const route of Object.values(state.routes)) {
+    for (const route of [state.selection, ...Object.values(state.routes), ...state.backups]) {
       if (!route || route === 'light' || route.connectionId !== id) continue;
-      const routed = choices.find((model) => model.id === route.modelId);
-      if (routed?.efforts.length && !routed.efforts.includes(route.effort))
-        route.effort = lightestEffort(routed.efforts);
+      const choice = choices.find((model) => model.id === route.modelId);
+      if (!choice?.efforts.length) continue;
+      if (route.effort === 'off') {
+        const before = previous?.find((model) => model.choice.id === route.modelId)?.choice.efforts;
+        if (before?.length === 1 && before[0] === 'off') route.effort = defaultEffort(choice);
+      }
+      if (!state.backups.includes(route) && !choice.efforts.includes(route.effort))
+        route.effort = lightestEffort(choice.efforts);
     }
     const configuredModel =
       managed && options.bootstrap?.provider === provider ? options.bootstrap.model : undefined;
@@ -1050,28 +1139,38 @@ export function createModelService(options: {
     const value = credential(snapshot);
     if (!value) throw new ConnectionError('This model connection is unavailable.');
     const previous = JSON.stringify(snapshot);
-    const definitions = await catalog(snapshot.provider, snapshot.method, value, () =>
-      needsReconnect(id, snapshot),
-    );
-    if (!definitions.length && !modelProviderInfo[snapshot.provider].speechOnly)
-      throw new ConnectionError('This connection has no supported models.');
+    let definitions: ModelDefinition[];
+    try {
+      definitions = await catalog(snapshot.provider, snapshot.method, value, () =>
+        needsReconnect(id, snapshot),
+      );
+      if (!definitions.length && !modelProviderInfo[snapshot.provider].speechOnly)
+        throw new ConnectionError('This connection has no supported models.');
+    } catch (error) {
+      if (snapshot.managed && snapshot.status !== 'connected' && error instanceof ConnectionError) {
+        managedIssues.set(snapshot.provider, { reason: error.message });
+        await reload();
+      }
+      throw error;
+    }
     await store.change((state) => {
       const row = state.connections.find((item) => item.id === id);
       if (!row || JSON.stringify(row) !== previous)
         throw new ConnectionError('This model connection changed. Refresh its models again.');
       signal?.throwIfAborted();
-      row.models = definitions;
+      row.models = keepPricing(row, definitions);
       row.status = 'connected';
       row.label = connectionLabel(row.provider, row.method, value);
-      selectDefault(state, row);
+      selectDefault(state, row, snapshot.models);
     }, signal);
+    if (snapshot.managed) managedIssues.delete(snapshot.provider);
     await reload();
   }
   async function refreshCatalog(id: string) {
     const row = rows.find((row) => row.id === id);
     if (!row) throw new ConnectionError('This model connection is unavailable.');
     if (!row.managed) await read(id);
-    await updateCatalog(id);
+    return updateCatalog(id);
   }
   function signInStatus(state: string) {
     const attempt = attempts.get(state);
@@ -1089,9 +1188,13 @@ export function createModelService(options: {
       throw new ConnectionError('This sign-in request has expired. Start a new connection.');
     active(attempt);
     attempt.status = 'completing';
+    if (attempt.provider === 'anthropic')
+      throw new ConnectionError('This sign-in finishes in the Claude Code window.');
     if (attempt.provider === 'openai') {
       try {
-        attempt.complete!(callback);
+        if (!attempt.complete)
+          throw new ConnectionError('This sign-in cannot be completed. Start a new connection.');
+        attempt.complete(callback);
       } catch (error) {
         await cancel(state, Object(Object(error).cause).reason ?? 'callback_rejected');
         throw error;
@@ -1109,7 +1212,7 @@ export function createModelService(options: {
     attempt: NonNullable<ReturnType<typeof attempts.get>>,
     result: Promise<ModelCredential>,
   ) {
-    const method = attempt.provider === 'openai' ? 'subscription' : 'oauth';
+    const method = attempt.provider === 'openrouter' ? 'oauth' : 'subscription';
     try {
       const value = await result;
       active(attempt);
@@ -1136,7 +1239,10 @@ export function createModelService(options: {
     } catch (error) {
       const cause = error instanceof Error ? (error.cause ?? error) : error;
       logFailure('model_sign_in_failed', cause, signInFailure(attempt, cause));
-      if (!attempt.controller.signal.aborted) connectionChanged(attempt.provider, method, 'failed');
+      if (!attempt.controller.signal.aborted) {
+        const { reason, phase } = signInFailure(attempt, cause);
+        connectionChanged(attempt.provider, method, 'failed', analytics, { reason, phase });
+      }
       attempt.status = 'failed';
       attempt.error =
         error instanceof ConnectionError || error instanceof ModelAuthError
@@ -1157,7 +1263,7 @@ export function createModelService(options: {
       : complete(callback));
     return attempt?.provider;
   }
-  function start(provider: 'openai' | 'openrouter', connectionId?: string) {
+  function start(provider: SignInModelProvider, connectionId?: string) {
     const capture = snapshotAnalytics(analytics);
     const result = starting
       .then(() => begin(provider, connectionId))
@@ -1165,17 +1271,25 @@ export function createModelService(options: {
         if (!closed && capture)
           connectionChanged(
             provider,
-            provider === 'openai' ? 'subscription' : 'oauth',
+            provider === 'openrouter' ? 'oauth' : 'subscription',
             'failed',
             capture,
+            {
+              reason: Object(error instanceof Error ? (error.cause ?? error) : error).reason,
+              phase: 'start',
+            },
           );
         throw error;
       });
     starting = result.catch(() => {});
     return result;
   }
-  async function begin(provider: 'openai' | 'openrouter', connectionId?: string) {
+  async function begin(provider: SignInModelProvider, connectionId?: string) {
     if (closed) throw new ConnectionError('Model connections have stopped.');
+    if (provider === 'anthropic' && !options.desktop)
+      throw new ConnectionError(
+        'Claude plan sign-in is available only in the Nod desktop app, on the computer with Claude Code.',
+      );
     await checkStorage();
     const saved = await store.read();
     await reload();
@@ -1188,7 +1302,7 @@ export function createModelService(options: {
     for (const [state, attempt] of attempts)
       if (
         attempt.expires < Date.now() ||
-        (provider === 'openai' &&
+        ((provider === 'openai' || provider === 'anthropic') &&
           attempt.provider === provider &&
           (attempt.controller.signal.aborted || ['waiting', 'completing'].includes(attempt.status)))
       )
@@ -1206,8 +1320,9 @@ export function createModelService(options: {
     timeout.unref();
     try {
       const auth =
-        provider === 'openai'
+        provider === 'openai' || provider === 'anthropic'
           ? await backend.signIn({
+              provider,
               signal: controller.signal,
               hostId: saved.hostId,
               previous: saved.connections.find((item) => item.id === row?.id)?.credential,
@@ -1250,6 +1365,10 @@ export function createModelService(options: {
       });
       controller.abort();
       await flow?.result.catch(() => {});
+      if (timedOut && !(error instanceof ConnectionError || error instanceof ModelAuthError))
+        throw new ConnectionError('Sign-in did not start within 15 seconds. Try again.', {
+          cause: { reason: 'timeout' },
+        });
       throw error;
     } finally {
       clearTimeout(timeout);
@@ -1456,7 +1575,7 @@ export function createModelService(options: {
         capture?.({
           event: 'setting_changed',
           properties: {
-            setting: lane === 'schedule' ? 'model_route_schedule' : 'model_route_background',
+            setting: 'model_route_schedule',
             actor,
             state: routeState(route),
           },
@@ -1532,13 +1651,21 @@ export function createModelService(options: {
         if (!value) continue;
         const existing = rows.find((row) => row.provider === provider && row.managed);
         let definitions: ModelDefinition[] | undefined;
+        let reason: string | undefined;
         try {
           definitions = await catalog(provider as ModelProvider, 'api_key', value);
-        } catch {}
+        } catch (error) {
+          reason = error instanceof Error ? error.message : String(error);
+        }
         const connected =
           definitions !== undefined &&
           (definitions.length > 0 ||
             modelProviderInfo[provider as ModelProvider].speechOnly === true);
+        if (connected) managedIssues.delete(provider as ModelProvider);
+        else
+          managedIssues.set(provider as ModelProvider, {
+            reason: reason ?? 'This connection has no supported models.',
+          });
         await save(
           provider as ModelProvider,
           'api_key',
@@ -1695,6 +1822,24 @@ export function createModelService(options: {
       });
     },
     refreshCatalog,
+    async setModelPricing(
+      id: string,
+      modelId: string,
+      pricing: z.infer<typeof pricingInput>['pricing'],
+    ) {
+      if (pricing && pricing !== 'free' && !boundedPrice(pricing))
+        throw new ConnectionError('Enter a positive rate or choose Free / included.');
+      await store.change((state) => {
+        const row = state.connections.find((item) => item.id === id);
+        const model = row?.models.find((item) => item.choice.id === modelId);
+        if (row?.provider !== 'compatible' || row.status !== 'connected' || !model)
+          throw new ConnectionError(
+            'This OpenAI-compatible model is unavailable. Refresh its models.',
+          );
+        applyPricing(model, pricing ?? undefined);
+      });
+      await reload();
+    },
     hasApiKey(provider: ModelProvider) {
       return Boolean(apiKeyConnection(provider));
     },
@@ -1725,8 +1870,11 @@ export function createModelService(options: {
     hasClassificationModel(otherConnections = false) {
       return Boolean(classificationModel(otherConnections));
     },
-    async resolveClassification(otherConnections = false): Promise<ModelAccess | undefined> {
-      const candidate = classificationModel(otherConnections);
+    async resolveClassification(
+      otherConnections = false,
+      choice?: ModelSelection | null,
+    ): Promise<ModelAccess | undefined> {
+      const candidate = classificationModel(otherConnections, choice);
       if (!candidate) return undefined;
       const { row, definition } = candidate;
       return {
@@ -1739,8 +1887,9 @@ export function createModelService(options: {
       };
     },
     reserve,
-    setRequestBudget(reserve: NonNullable<ModelAccess['reserve']>) {
+    setRequestBudget(reserve: NonNullable<ModelAccess['reserve']>, onChoiceChanged?: () => void) {
       requestBudget = reserve;
+      onModelChoiceChanged = onChoiceChanged;
     },
     setSelectionCheck(
       check: (model?: ModelSelection) => Promise<unknown>,
@@ -1831,7 +1980,7 @@ export function createModelService(options: {
         });
         routes.put('/api/models/routes', async (request) => {
           const input = z
-            .object({ lane: z.enum(['schedule', 'background']), route: modelRouteInput })
+            .object({ lane: z.literal('schedule'), route: modelRouteInput })
             .strict()
             .parse(request.body);
           await service.setRoute(input.lane, input.route);
@@ -1841,6 +1990,14 @@ export function createModelService(options: {
           '/api/models/connections/:id',
           async (request) => {
             await service.remove(z.uuid().parse(request.params.id));
+            return service.view();
+          },
+        );
+        routes.put<{ Params: { id: string } }>(
+          '/api/models/connections/:id/pricing',
+          async (request) => {
+            const { modelId, pricing } = pricingInput.parse(request.body);
+            await service.setModelPricing(z.uuid().parse(request.params.id), modelId, pricing);
             return service.view();
           },
         );
@@ -1854,7 +2011,7 @@ export function createModelService(options: {
         routes.post('/api/models/oauth', async (request) => {
           const input = z
             .object({
-              provider: z.enum(['openai', 'openrouter']),
+              provider: z.enum(['openai', 'anthropic', 'openrouter']),
               connectionId: z.uuid().optional(),
             })
             .strict()

@@ -80,7 +80,7 @@ const help = `Nod capability evals
 
   Common options for run, models and refs
     --model <provider/name>    agent model (default from LLM_PROVIDER, LLM_MODEL or the keys you have)
-    --background-model <name>  model for work Nod starts on its own: light, or a model on the --model provider
+    --background-model <name>  model for schedules and work Nod starts on its own: light, or a model on the --model provider
     --judge <provider/name>    judge model (default ${defaultJudge}, kept fixed so runs stay comparable)
     --tier pr|full|release|live  default full: all controlled cases except the release suite, including
                                pending cases; pr is the small suite; release adds the release suite;
@@ -91,6 +91,7 @@ const help = `Nod capability evals
     --include-pending          include pending cases in the small pr suite
     --repeat 3                 attempts per scenario      --k 3                  k for pass@k and pass^k
     --concurrency 2            attempts at once           --budget 20            stop after about this many dollars
+    --optional-product-rate 0.2  sample rate (0-1) for optional product style judges (required checks always run)
     --parallel 2               (models) run this many models at the same time
     --ref <git ref>            test another revision of the app code with these scenarios
     --open                     open the HTML report or chart when it is ready
@@ -139,6 +140,7 @@ function runOptions(args: Args): RunOptions {
     retries: Math.trunc(number(args, 'retries', 0, 10) ?? 2),
     canary: !has(args, 'no-canary'),
     budget: number(args, 'budget', 0),
+    optionalProductRate: number(args, 'optional-product-rate', 0, 1),
     diagnose: !has(args, 'no-diagnose'),
   };
 }
