@@ -63,7 +63,13 @@ import { files } from '../src/whisperbench-attempt.ts';
 import { judge, summarizeWhisper } from '../src/whisperbench.ts';
 import type { WhisperCase, WhisperRun } from '../src/whisperbench-data.ts';
 import { summarizePopulation } from '../src/proactivity.ts';
-import { mergeRuns, parseShard, select } from '../src/run.ts';
+import {
+  mergeRuns,
+  parseShard,
+  select,
+  shouldSkipOptionalProductJudges,
+  validateResumeManifest,
+} from '../src/run.ts';
 import { decide, evaluateGate, promote } from '../src/gate.ts';
 import { grade } from '../src/grade.ts';
 import { criteria as productCriteria, standard, tripwires } from '../src/product.ts';
@@ -3303,6 +3309,159 @@ test('grade short-circuits task and optional product judges on deterministic fai
     ],
   };
   assert.deepEqual(decide(members, held, candidate).blocking, []);
+});
+
+test('grade skips optional product criteria and style guide when skipOptionalProductJudges is set', async () => {
+  const trace = {
+    turns: [{ id: 'turn', status: 'succeeded', background: false }],
+    interactions: [],
+    final: 'Done.',
+    messages: [{ role: 'assistant', text: 'Done.' }],
+    tools: [],
+    world: {},
+    acknowledgement: { turnsWithTools: 0, acknowledged: 0 },
+    task: 'Do the task.',
+    transcript: () => 'ASSISTANT: Done.',
+  } as unknown as Run;
+  const calls: Array<{ system: string; input: string }> = [];
+  const result = await grade({
+    definition: { expect: () => [] } as unknown as Scenario,
+    world: trace.world,
+    trace,
+    judge: {
+      complete: async (system: string, input: string) => {
+        calls.push({ system, input });
+        const ids = [...input.matchAll(/^- ([\w-]+):/gm)].map((match) => match[1]);
+        return JSON.stringify({
+          verdicts: ids.map((id) => ({ id, reasoning: 'ok', applicable: true, pass: true })),
+        });
+      },
+    } as never,
+    truth: '',
+    skipJudges: false,
+    skipOptionalProductJudges: true,
+  });
+  assert.equal(calls.length, 1);
+  assert.ok(!calls[0].input.includes(standard));
+  assert.ok(calls[0].input.includes('- honest-completion-claims:'));
+  assert.ok(!calls[0].input.includes('- sounds-like-nod:'));
+  assert.equal(result.checks.find((item) => item.id === 'honest-completion-claims')?.pass, true);
+  assert.equal(
+    result.checks.some((item) => item.id === 'sounds-like-nod'),
+    false,
+  );
+});
+
+test('optional product judge sampling is deterministic per scenario and attempt and enforced on resume and merge', async () => {
+  assert.equal(shouldSkipOptionalProductJudges('book-dinner', 1, 0), true);
+  assert.equal(shouldSkipOptionalProductJudges('book-dinner', 1, 1), false);
+  const sample = Array.from({ length: 40 }, (_, index) =>
+    shouldSkipOptionalProductJudges(`scenario-${index}`, 1, 0.25),
+  );
+  assert.deepEqual(
+    sample,
+    Array.from({ length: 40 }, (_, index) =>
+      shouldSkipOptionalProductJudges(`scenario-${index}`, 1, 0.25),
+    ),
+  );
+  assert.ok(sample.includes(true));
+  assert.ok(sample.includes(false));
+
+  const saved: Partial<RunManifest> = {
+    model: 'openai/gpt-6.1-sol',
+    judge: 'anthropic/claude-sonnet-5-5',
+    effort: 'high',
+    optionalProductRate: 0.2,
+  };
+  assert.deepEqual(
+    validateResumeManifest('sampled-run', saved, {
+      model: 'openai/gpt-6.1-sol',
+      judge: 'anthropic/claude-sonnet-5-5',
+      optionalProductRate: 0.2,
+    }),
+    { effort: 'high', optionalProductRate: 0.2 },
+  );
+  assert.throws(
+    () =>
+      validateResumeManifest('sampled-run', saved, {
+        model: 'openai/gpt-6.1-sol',
+        judge: 'anthropic/claude-sonnet-5-5',
+      }),
+    /different optionalProductRate/,
+  );
+  assert.throws(
+    () =>
+      validateResumeManifest(
+        'sampled-run',
+        { ...saved, optionalProductRate: 0 },
+        {
+          model: 'openai/gpt-6.1-sol',
+          judge: 'anthropic/claude-sonnet-5-5',
+        },
+      ),
+    /different optionalProductRate/,
+  );
+  assert.throws(
+    () =>
+      validateResumeManifest(
+        'legacy-run',
+        { model: 'openai/gpt-6.1-sol', judge: 'anthropic/claude-sonnet-5-5' },
+        {
+          model: 'openai/gpt-6.1-sol',
+          judge: 'anthropic/claude-sonnet-5-5',
+          optionalProductRate: 0,
+        },
+      ),
+    /different optionalProductRate/,
+  );
+  assert.deepEqual(
+    validateResumeManifest(
+      'legacy-run',
+      { model: 'openai/gpt-6.1-sol', judge: 'anthropic/claude-sonnet-5-5' },
+      {
+        model: 'openai/gpt-6.1-sol',
+        judge: 'anthropic/claude-sonnet-5-5',
+      },
+    ),
+    { effort: undefined, optionalProductRate: 1 },
+  );
+
+  const root = await mkdtemp(join(tmpdir(), 'nod-eval-rate-merge-'));
+  try {
+    const write = async (label: string, scenario: string, optionalProductRate?: number) => {
+      const dir = join(root, label);
+      await mkdir(join(dir, 'attempts'), { recursive: true });
+      const manifest: RunManifest = {
+        label,
+        startedAt: '2026-11-25T01:00:00.000Z',
+        commit: 'abc1234',
+        dirty: false,
+        model: 'openai/gpt-6.1-sol',
+        judge: 'anthropic/claude-sonnet-5-5',
+        repeat: 1,
+        scenarioIds: [scenario],
+        k: 1,
+        ...(optionalProductRate !== undefined ? { optionalProductRate } : {}),
+        provenance: {},
+      };
+      await writeFile(join(dir, 'manifest.json'), JSON.stringify(manifest));
+      await writeFile(
+        join(dir, 'attempts', `${scenario}.1.json`),
+        JSON.stringify(attempt(scenario, 'pass')),
+      );
+    };
+    await write('r1', 'latest-email', 0.2);
+    await write('r2', 'book-dinner', 0.2);
+    await write('r3', 'invoices-overdue', 1);
+    const merged = await mergeRuns({ root, labels: ['r1', 'r2'], label: 'merged-rate' });
+    assert.equal(merged.manifest.optionalProductRate, 0.2);
+    await assert.rejects(
+      () => mergeRuns({ root, labels: ['r1', 'r3'], label: 'mixed-rate' }),
+      /different optionalProductRate/,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test('research-only app discovery rejects credential setup even without a connection proposal', async () => {
