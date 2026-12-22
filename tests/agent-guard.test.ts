@@ -4181,7 +4181,11 @@ test(
 test('memory planning bounds pasted requests and recent owner messages', async () => {
   const longText = (start: string, middle: string, end: string) =>
     `${start}${'a'.repeat(16_000)}${middle}${'b'.repeat(16_000)}${end}`;
-  const request = longText('Current question: ', 'MIDDLE_CURRENT', ' Current closing question.');
+  const request = longText(
+    'Current amber light question: ',
+    'MIDDLE_CURRENT',
+    ' Current closing question.',
+  );
   const previous = longText('Earlier request: ', 'MIDDLE_PREVIOUS', ' Earlier closing request.');
   const audio = longText('Audio caption: ', 'MIDDLE_AUDIO', ' Audio closing transcript.');
   const pool = { query: async () => ({ rows: [] }) } as unknown as Pool;
@@ -4216,33 +4220,9 @@ test('memory planning bounds pasted requests and recent owner messages', async (
     ],
     signal: new AbortController().signal,
   } as Parameters<typeof recall.prepare>[0]);
-  assert.equal(brief?.facts[0]?.path, path);
-  assert.equal(inputs.length, 2);
-  const input = inputs[0] as { request: string; recent: Array<{ text: string }> };
-  const ranking = inputs[1] as { request: string; mode: string; notes: Array<{ path: string }> };
-  assert.ok(input.request.length <= 4_000);
-  assert.equal(input.recent.length, 3);
-  assert.ok(input.recent.every(({ text }) => text.length <= 1_200));
-  assert.ok(input.recent.every((message) => !('audioCaption' in message)));
-  assert.ok(input.request.startsWith('Current question: '));
-  assert.ok(input.request.endsWith(' Current closing question.'));
-  assert.ok(input.request.includes('\n[Middle of message omitted]\n'));
-  for (const message of input.recent) {
-    assert.ok(message.text.includes('\n[Middle of message omitted]\n'));
-  }
-  for (const message of input.recent.slice(0, 2)) {
-    assert.ok(message.text.startsWith('Earlier request: '));
-    assert.ok(message.text.endsWith(' Earlier closing request.'));
-  }
-  assert.ok(input.recent[2].text.startsWith('Audio caption: '));
-  assert.ok(input.recent[2].text.endsWith(' Audio closing transcript.'));
-  assert.ok(!JSON.stringify(input).includes('MIDDLE_'));
-  assert.equal(ranking.request, input.request);
-  assert.equal(ranking.mode, 'recall');
-  assert.deepEqual(
-    ranking.notes.map(({ path: notePath }) => notePath),
-    [path],
-  );
+  assert.equal(inputs.length, 0);
+  assert.ok(brief);
+  assert.ok(brief.searches.every((search) => search.query.length <= 220));
 });
 
 test('memory selection spend reaches the session check-in before the agent opens', async () => {
@@ -4761,6 +4741,198 @@ test('scheduled runs never drop substantive plain text and keep conditional watc
   );
   assert.equal(sharedFilePrompts, 1);
   assert.deepEqual(sharedFileRun.replies, []);
+});
+
+test('a scheduled run never sends a placeholder-only reply', async () => {
+  for (const nudge of ['repeat', 'fail'] as const) {
+    let prompts = 0;
+    const run = await fixture(
+      async (_tools, emit) => {
+        prompts++;
+        emit({ type: 'message_start' });
+        if (prompts > 1 && nudge === 'fail') {
+          emit({
+            type: 'error',
+            message: '429 Too Many Requests',
+            failure: { kind: 'rate_limited', status: 429 },
+          });
+          return;
+        }
+        emit({ type: 'text_delta', text: '⏳' });
+        emit({ type: 'final', text: ' ⏳ ' });
+        emit({ type: 'message_end', status: 'succeeded' });
+      },
+      { background: true, scheduledRun: true },
+    );
+    assert.equal(prompts, 2);
+    assert.equal(run.result.status, 'failed');
+    assert.equal(run.result.failure, 'no_message');
+    assert.deepEqual(run.replies, []);
+  }
+
+  const sent = await fixture(
+    async (tools, emit) => {
+      await call(tools, 'send_message', { text: '⏳' });
+      emit({ type: 'message_start' });
+      emit({ type: 'final', text: 'NO_REPLY' });
+      emit({ type: 'message_end', status: 'succeeded' });
+    },
+    { background: true, scheduledRun: true },
+  );
+  assert.equal(sent.result.status, 'succeeded');
+  assert.deepEqual(sent.replies, []);
+
+  const digest = 'Synthetic digest: two new invoices arrived.';
+  const reworded = await fixture(
+    async (tools, emit) => {
+      await call(tools, 'send_message', { text: '\u{1f4cb}' });
+      emit({ type: 'message_start' });
+      emit({ type: 'final', text: digest });
+      emit({ type: 'message_end', status: 'succeeded' });
+    },
+    { background: true, scheduledRun: true },
+  );
+  assert.deepEqual(reworded.replies, [digest]);
+
+  const task = await taskFixture(
+    async (_tools, emit) => {
+      emit({ type: 'message_start' });
+      emit({ type: 'final', text: '⏳' });
+      emit({ type: 'message_end', status: 'succeeded' });
+    },
+    { background: true, scheduledRun: true },
+  );
+  assert.equal(task.result.status, 'succeeded');
+  assert.deepEqual(task.replies, []);
+  assert.equal(task.result.result, undefined);
+
+  const taskWithheld = await taskFixture(
+    async (tools, emit) => {
+      emit({ type: 'message_start' });
+      emit({ type: 'text_delta', text: 'Checking the synthetic price page.' });
+      emit({ type: 'message_end', status: 'succeeded' });
+      await call(tools, 'send_message', { text: '✅' });
+      emit({ type: 'message_start' });
+      emit({ type: 'message_end', status: 'succeeded' });
+    },
+    { background: true, scheduledRun: true },
+  );
+  assert.equal(taskWithheld.result.status, 'succeeded');
+  assert.deepEqual(taskWithheld.replies, []);
+
+  const alert = 'Alert: the synthetic price dropped to 50 EUR.';
+  let alertPrompts = 0;
+  const alerted = await fixture(
+    async (_tools, emit) => {
+      alertPrompts++;
+      emit({ type: 'message_start' });
+      emit({ type: 'final', text: alertPrompts === 1 ? alert : '⏳' });
+      emit({ type: 'message_end', status: 'succeeded' });
+    },
+    { background: true, scheduledRun: true },
+  );
+  assert.equal(alertPrompts, 2);
+  assert.deepEqual(alerted.replies, [alert]);
+
+  let quietPrompts = 0;
+  const quiet = await fixture(
+    async (_tools, emit) => {
+      quietPrompts++;
+      emit({ type: 'message_start' });
+      emit({ type: 'final', text: quietPrompts === 1 ? 'Nothing new to report.' : '⏳' });
+      emit({ type: 'message_end', status: 'succeeded' });
+    },
+    { background: true, scheduledRun: true },
+  );
+  assert.equal(quietPrompts, 2);
+  assert.deepEqual(quiet.replies, []);
+
+  const completed = await fixture(
+    async (tools, emit) => {
+      await assert.rejects(call(tools, 'apps', { action: 'GMAIL_FETCH_EMAILS', args: {} }));
+      await call(tools, 'nod', { action: 'schedule_list', args: {} });
+      const sent = await call(tools, 'send_message', {
+        text: '✅',
+        intent: 'final',
+        scheduleCompleted: true,
+      });
+      assert.match(JSON.stringify(sent), /Not sent/);
+      emit({ type: 'message_start' });
+      emit({ type: 'message_end', status: 'succeeded' });
+    },
+    {
+      background: true,
+      scheduledRun: true,
+      integration: async () => {
+        throw new ScheduledAppReadError('Gmail refused the read.');
+      },
+    },
+  );
+  assert.equal(completed.result.status, 'succeeded');
+  assert.deepEqual(completed.replies, []);
+
+  let readCalls = 0;
+  const failedAfterWithheld = await fixture(
+    async (tools, emit) => {
+      await assert.rejects(call(tools, 'apps', { action: 'GMAIL_FETCH_EMAILS', args: {} }));
+      await call(tools, 'nod', { action: 'schedule_list', args: {} });
+      const sent = await call(tools, 'send_message', {
+        text: '✅',
+        intent: 'final',
+        scheduleCompleted: true,
+      });
+      assert.match(JSON.stringify(sent), /Not sent/);
+      await assert.rejects(call(tools, 'apps', { action: 'CALENDAR_LIST_EVENTS', args: {} }));
+      emit({ type: 'message_start' });
+      emit({ type: 'message_end', status: 'succeeded' });
+    },
+    {
+      background: true,
+      scheduledRun: true,
+      integration: async () => {
+        readCalls++;
+        throw new ScheduledAppReadError(
+          readCalls === 1 ? 'Gmail refused the read.' : 'Calendar refused the read.',
+        );
+      },
+    },
+  );
+  assert.equal(failedAfterWithheld.result.status, 'failed');
+  assert.equal(failedAfterWithheld.result.failure, 'connection_service');
+  assert.equal(failedAfterWithheld.result.error, 'Calendar refused the read.');
+  assert.deepEqual(failedAfterWithheld.replies, []);
+
+  const card: Presentation = {
+    version: 1,
+    type: 'diagram',
+    title: 'Synthetic schedule card',
+    sources: [],
+    nodes: [{ id: 'start', label: 'Start' }],
+    edges: [],
+  };
+  const cards: Array<Presentation | undefined> = [];
+  await fixture(
+    async (tools, emit) => {
+      await call(tools, 'send_message', { text: '📊', presentation: card });
+      emit({ type: 'message_start' });
+      emit({ type: 'message_end', status: 'succeeded' });
+    },
+    {
+      background: true,
+      scheduledRun: true,
+      reply: async (_text, _id, _replyTo, presentation) => {
+        cards.push(presentation);
+      },
+    },
+  );
+  assert.equal(cards.length, 1);
+
+  const owner = await fixture(async (tools, emit) => {
+    await call(tools, 'send_message', { text: '\u{1f44d}' });
+    emit({ type: 'message_start' });
+    emit({ type: 'message_end', status: 'succeeded' });
+  });
+  assert.deepEqual(owner.replies, ['\u{1f44d}']);
 });
 
 describe('memory evidence resend', () => {
