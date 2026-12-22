@@ -2141,7 +2141,8 @@ export function createAgentRuntime(dependencies: {
           failure: 'no_message',
           ...(nudgeError !== undefined ? { cause: nudgeError } : {}),
         };
-      if (!compactedDuringTurn) preparedMemory?.commit();
+      if (compactedDuringTurn) forgetSentMemory(sessionId, sentMemory);
+      else preparedMemory?.commit();
       return {
         status,
         ...(result ? { result } : {}),
