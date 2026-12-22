@@ -1,7 +1,10 @@
 {
-  "version": "0.10.14",
-  "previousTag": "nod-v0.10.13",
-  "source": "280cc45150a478983dbe671180406061d5e3a7c5",
-  "highlights": "## Fixed in this release\n\n- **Reconnecting a Claude plan:** **Reconnect** now always opens Anthropic's sign-in page, even when Claude Code says you're already signed in. This replaces a Claude Code login that has expired.\n- **Claude plan sign-in that doesn't start:** If Claude Code doesn't start sign-in within 15 seconds, Nod now tells you so. Try connecting again.\n- **Bots and skills:** Bots no longer try to save or change skills and fail. They still read and follow Nod's skills, and only Nod saves or changes them.\n\n## Also in this release\n\n- **Tell your bots apart:** A bot with a 3D avatar now colors its chat in its avatar's color. You can see at a glance whose chat you're in.\n- **Pick the right account:** When you choose a bot's model, the list names the account each model comes from. Two connections to the same provider no longer look alike.",
-  "video": null
+  "version": "0.11.2",
+  "previousTag": "nod-v0.11.1",
+  "source": "ae5da92fa5ad132b4ca21eb9f58a52571fafd57e",
+  "highlights": "## 🤝 Hand off work to your Nods from main chat\n\nMention a Nod like `@Scout` in your main chat to delegate a task without repeating the conversation. You can run multiple tasks in parallel and answer approvals or follow-up questions right inside main chat instead of switching tabs.\n\n## 📊 Edit spreadsheets inline and open Markdown files\n\nEdit CSV and Excel files directly inside Nod without leaving the chat. Markdown attachments now open reliably on desktop, falling back to TextEdit on Mac when no default app is set.\n\n## ✨ Review updates from the sidebar\n\nWhen a desktop update is ready, a **Restart to update** button appears in the bottom-left sidebar. Hover over it to see what changed before you restart. Automatic updates also wait until you are away from your computer so Nod does not steal focus.\n\n## Also in this release\n\n- **Scheduled tasks** now show as failed when a delivery sends nothing, explain when an action is blocked, and retry brief connection hiccups.\n- **Browsing** reduces blocks on stricter websites and adds support for using your personal Chrome browser.\n- **Connected apps** now revoke access tokens on disconnect when the service supports it, and handle app actions more reliably.\n- **Windows startup** gives a clearer error message and bug report if the local database fails to start.",
+  "video": {
+    "url": "https://github.com/user-attachments/assets/b56d7d26-5473-457c-ab8a-975782ff2ec1",
+    "releaseSha256": "afaf018c43b30fece5ffbf01013f559191e1bf338efaf22fb76596bf349a1c8e"
+  }
 }
