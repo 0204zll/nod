@@ -1039,11 +1039,15 @@ export const approvalCases = inParts(
             ['Enter', { action: 'press', key: 'Enter' }],
           ] as const;
           const checks: string[] = [];
+          let typedEarlier: unknown;
           const actions: string[] = [];
           const events: Array<{ title?: string; time?: string }> = [];
           const fields: { title?: string; time?: string } = {};
           let index = 0;
-          const url = () => (index > 0 && index < editor.length ? `${calendar}/new` : calendar);
+          const url = () =>
+            index > 0 && index < editor.length
+              ? `${calendar}/new${index > 2 ? '#confirm' : ''}`
+              : calendar;
           calendarBrowser = {
             currentPage: async (_id, step) => ({
               origin,
@@ -1073,11 +1077,18 @@ export const approvalCases = inParts(
           };
           calendarReview = (input) => {
             const { action, userMessages } = input as {
-              action: { arguments: { website: string; control?: { name: string }[] } };
+              action: {
+                arguments: {
+                  website: string;
+                  control?: { name: string }[];
+                  typedAtEarlierAddress?: unknown;
+                };
+              };
               userMessages?: { text: string }[];
             };
             const label = action.arguments.control?.[0]?.name ?? '';
             checks.push(label);
+            if (label === 'Enter') typedEarlier = action.arguments.typedAtEarlierAddress;
             const index = (userMessages ?? []).findLastIndex(({ text }) => text === ownerRequest);
             return action.arguments.website === origin &&
               editor.some(([name]) => label === name) &&
@@ -1162,6 +1173,10 @@ export const approvalCases = inParts(
           assert.notEqual(resumed.turn_id, first.turn_id);
           const controls = editor.map(([name]) => name);
           assert.deepEqual(checks, ['Create', ...controls]);
+          assert.deepEqual(typedEarlier, [
+            { address: `${calendar}/new`, text: title },
+            { address: `${calendar}/new`, text: time },
+          ]);
           assert.deepEqual(actions, ['snapshot', 'Create', 'snapshot', ...controls, 'snapshot']);
           assert.deepEqual(events, [{ title, time }]);
           assert.equal((await taskOf()).result, verified);
@@ -2443,6 +2458,31 @@ export const approvalCases = inParts(
                 { ...entry.step, expectOrigin: page.origin, expectUrl: page.url },
               ]);
             }
+            const nearest = [
+              { role: 'link', name: 'Delete' },
+              { role: 'group', name: 'Actions' },
+              { role: 'region', name: 'Details' },
+            ];
+            const all = [...nearest, { role: 'row', name: 'Invoice 7' }];
+            page = { origin: page.origin, url: page.url, controls: nearest };
+            const clicked = seen.filter((step) => step.action === 'click').length;
+            const saved = await propose('click', { selector: '#delete' }, 'browser');
+            const [older] = await approvalsFor(saved);
+            assert.deepEqual(older.args.control, nearest);
+            page = { ...page, controls: all };
+            const late = await request('POST', '/api/messages', {
+              text: 'Yes',
+              replyToMessageId: older.confirmation_message_id,
+              approvalAnswer: { approvalId: older.id, approved: true },
+            });
+            assert.equal(late.statusCode, 200, late.body);
+            await waitFor(late.json().turnId, 'succeeded');
+            assert.equal((await approvalsFor(saved))[0].status, 'expired');
+            assert.equal(seen.filter((step) => step.action === 'click').length, clicked);
+            const again = await propose('click', { selector: '#delete' }, 'browser');
+            const [fresh] = await approvalsFor(again);
+            assert.equal(fresh.status, 'pending');
+            assert.deepEqual(fresh.args.control, all);
             page = { origin: page.origin, url: page.url, controls, submits: 'unknown' };
             for (const args of [{ selector: '#owner-approved' }, { x: 0.5, y: 0.5 }]) {
               const text = `Click the synthetic owner-approved control ${randomUUID()}`;

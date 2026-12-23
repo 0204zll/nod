@@ -2765,16 +2765,39 @@ test('browser checks retain successful named checkbox choices only on their page
   assert.deepEqual(seen.find(({ selector }) => selector === '@other-save')?.typed, []);
 });
 
-test('links navigate without a check unless they send a known form', async () => {
+test('a link skips the check only when the browser reports its address, and an option never skips it', async () => {
   const seen: string[] = [];
+  let focused = '';
   const url = 'https://example.com/results';
+  const areas = [
+    { role: 'group', name: 'Actions' },
+    { role: 'region', name: 'Details' },
+  ];
   const pages = new Map<string, Record<string, unknown>>([
-    ['@link', { controls: [{ role: 'link', name: 'Click here' }], submits: 'unknown' }],
+    [
+      '@link',
+      { controls: [{ role: 'link', name: 'Click here' }], submits: 'unknown', navigates: true },
+    ],
+    ['@area-link', { controls: [{ role: 'link', name: 'Next' }, ...areas], navigates: true }],
+    ['@tab', { controls: [{ role: 'tab', name: 'Reviews' }, ...areas] }],
     [
       '@form-link',
       {
         controls: [{ role: 'link', name: 'Continue' }],
         submits: { method: 'POST', to: 'https://example.com/book' },
+        navigates: true,
+      },
+    ],
+    ['@script-link', { controls: [{ role: 'link', name: 'Send' }] }],
+    ['@unread-link', { controls: [{ role: 'link', name: 'Send' }], submits: 'unknown' }],
+    ['@area-script-link', { controls: [{ role: 'link', name: 'Send' }, ...areas] }],
+    ['@option', { controls: [{ role: 'option', name: 'Anyone with the link' }] }],
+    ['@area-option', { controls: [{ role: 'option', name: 'Anyone with the link' }, ...areas] }],
+    [
+      '@row-link',
+      {
+        controls: [{ role: 'link', name: 'Delete' }, ...areas, { role: 'row', name: 'Invoice 7' }],
+        navigates: true,
       },
     ],
     ['@button', { controls: [{ role: 'button', name: 'Click here' }], submits: 'unknown' }],
@@ -2783,10 +2806,14 @@ test('links navigate without a check unless they send a known form', async () =>
     async (tools) => {
       for (const selector of pages.keys())
         await call(tools, 'browser', { action: 'click', selector });
+      for (const selector of ['@link', '@script-link', '@row-link']) {
+        focused = selector;
+        await call(tools, 'browser', { action: 'press', key: 'Space' });
+      }
     },
     {
       browserStep: async ({ step }) => {
-        seen.push(step.selector ?? '');
+        seen.push(step.selector ?? `${step.action} ${focused}`);
         return 'run';
       },
     },
@@ -2795,13 +2822,97 @@ test('links navigate without a check unless they send a known form', async () =>
         currentPage: async (_id, step) => ({
           origin: 'https://example.com',
           url,
-          ...pages.get(step?.selector ?? ''),
+          ...pages.get(step?.selector ?? focused),
         }),
         act: async () => ({ url, text: 'Synthetic page' }),
       }),
     },
   );
-  assert.deepEqual(seen, ['@form-link', '@button']);
+  assert.deepEqual(seen, [
+    '@form-link',
+    '@script-link',
+    '@unread-link',
+    '@area-script-link',
+    '@option',
+    '@area-option',
+    '@row-link',
+    '@button',
+    'press @script-link',
+    'press @row-link',
+  ]);
+});
+
+test('text typed before an address change stays visible, marked with that address, until the path or document changes', async () => {
+  const site = 'https://bank.example.test';
+  const details = `${site}/app#/transfer/details`;
+  const confirm = `${site}/app#/transfer/confirm`;
+  const saved = `${site}/app?draft=42#/transfer/details`;
+  let url = details;
+  let document = 'first';
+  const seen: Array<{ selector?: string; typed: string[]; typedEarlier: unknown }> = [];
+  const moves: Record<string, () => void> = {
+    '@next': () => (url = confirm),
+    '@bold': () => (url = saved),
+    '@reopen': () => {
+      url = details;
+      document = 'second';
+    },
+    '@home': () => (url = `${site}/home`),
+    '@app': () => (url = details),
+  };
+  await taskFixture(
+    async (tools) => {
+      const click = (selector: string) => call(tools, 'browser', { action: 'click', selector });
+      const fill = (text: string) =>
+        call(tools, 'browser', { action: 'fill', selector: '@field', text });
+      await call(tools, 'browser', { action: 'open', url });
+      await fill('DE00 SYNTHETIC');
+      await fill('500');
+      await click('@next');
+      await fill('Rent');
+      await click('@confirm');
+      await call(tools, 'browser', { action: 'back' });
+      await click('@confirm');
+      await click('@bold');
+      await click('@confirm');
+      await click('@reopen');
+      await click('@confirm');
+      await fill('900');
+      await click('@next');
+      await click('@home');
+      await click('@app');
+      await click('@confirm');
+    },
+    {
+      browserStep: async ({ step, typed, typedEarlier }) => {
+        if (step.selector === '@confirm')
+          seen.push({ selector: step.selector, typed: [...typed], typedEarlier });
+        return 'run';
+      },
+    },
+    {
+      computer: fakeComputer({
+        currentPage: async () => ({ origin: site, url, document }),
+        act: async (_id, step) => {
+          if (step.action === 'back') url = details;
+          else moves[('selector' in step && step.selector) || '']?.();
+          return { url, text: 'Synthetic bank' };
+        },
+      }),
+    },
+  );
+  const transfer = [
+    { address: details, text: 'DE00 SYNTHETIC' },
+    { address: details, text: '500' },
+  ];
+  const all = [...transfer, { address: confirm, text: 'Rent' }];
+  assert.deepEqual(seen, [
+    { selector: '@confirm', typed: ['Rent'], typedEarlier: transfer },
+    { selector: '@confirm', typed: [], typedEarlier: all },
+    { selector: '@confirm', typed: [], typedEarlier: all },
+    { selector: '@confirm', typed: [], typedEarlier: [] },
+    { selector: '@confirm', typed: [], typedEarlier: [] },
+  ]);
 });
 
 test('a draft is checked with its own typing across address rewrites and named areas do not force a check', async () => {
@@ -2896,6 +3007,7 @@ test('a draft is checked with its own typing across address rewrites and named a
           origin: new URL(url).origin,
           url,
           controls: controls.get(step?.selector ?? ''),
+          ...(step?.selector === '@other-draft' ? { navigates: true } : {}),
         }),
         act: async (_id, step) => {
           if (step.action === 'open') url = step.url ?? url;
@@ -3151,6 +3263,7 @@ test('Tab preserves typed text when draft save rewrites the URL hash on the same
           origin: new URL(url).origin,
           url,
           controls: controls.get(step?.selector ?? ''),
+          ...(step?.selector === '@other-draft' ? { navigates: true } : {}),
         }),
         act: async (_id, step) => {
           if (step.action === 'press' && step.key === 'Tab' && step.selector === '@to')

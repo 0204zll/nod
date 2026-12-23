@@ -34,6 +34,7 @@ import {
   BrowserActionError,
   type BrowserAction,
   type BrowserObservation,
+  type BrowserPage,
 } from '../ports/computer.ts';
 import { fileBytes } from '../shared/files.ts';
 import { basename } from 'node:path';
@@ -1101,6 +1102,11 @@ function bind<P extends TSchema>(
 
 const pageAddress = (url: string) => (URL.canParse(url) ? new URL(url).href : url);
 
+const leaving = ({ url, document }: BrowserPage) => ({
+  address: pageAddress(url),
+  ...(document ? { document } : {}),
+});
+
 function pageKey(url: string) {
   try {
     const page = new URL(url);
@@ -1121,7 +1127,6 @@ const inputRoles = new Set([
   'combobox',
   'spinbutton',
   'listbox',
-  'option',
 ]);
 
 const toggleRoles = new Set(['switch', 'checkbox', 'radio']);
@@ -1362,7 +1367,8 @@ export function nodTools(
   let typedPage = '';
   let typedAddress = '';
   let typed: string[] = [];
-  let leftFrom: string | undefined;
+  let typedEarlier: Array<{ address: string; document?: string; text: string }> = [];
+  let leftFrom: { address: string; document?: string } | undefined;
   let pressing = false;
   const differ = createPageDiffer();
   const recordObservation = (
@@ -1373,15 +1379,22 @@ export function nodTools(
     turn.visited(browserId, page.url);
     const key = pageKey(page.url);
     const address = pageAddress(page.url);
+    const from = leftFrom;
     const left = moves.has(step.action)
       ? address !== typedAddress
-      : leftFrom !== undefined &&
-        address !== leftFrom &&
+      : from !== undefined &&
+        address !== from.address &&
         !['type', 'fill', 'select'].includes(step.action) &&
         !(step.action === 'press' && isTabKey(step.key));
     leftFrom = undefined;
     typedAddress = address;
     const same = !typedPage || (typedPage === key && !left);
+    if (key !== typedPage) typedEarlier = [];
+    else if (left && from)
+      typedEarlier = [
+        ...typedEarlier,
+        ...[...typed, ...(choice ? [choice.slice(0, 500)] : [])].map((text) => ({ ...from, text })),
+      ].slice(-10);
     if (key !== typedPage || left) {
       typedPage = key;
       typed = [];
@@ -1457,12 +1470,14 @@ export function nodTools(
       control &&
       inputRoles.has(control.role) &&
       (!wrappers.length || !toggleRoles.has(control.role)) &&
-      (!page.submits || (control.role === 'link' && page.submits === 'unknown')) &&
+      (control.role === 'link'
+        ? page.navigates && (!page.submits || page.submits === 'unknown')
+        : !page.submits) &&
       !page.dialog &&
       ['click', 'press', 'select', 'check', 'uncheck'].includes(step.action) &&
       !(step.action === 'press' && isEnterKey(step.key))
     ) {
-      if (['link', 'tab'].includes(control.role)) leftFrom = pageAddress(page.url);
+      if (['link', 'tab'].includes(control.role)) leftFrom = leaving(page);
       return {
         binding: {
           expectOrigin: page.origin,
@@ -1472,15 +1487,21 @@ export function nodTools(
         ...(choice ? { choice } : {}),
       };
     }
+    const here = pageKey(page.url) === typedPage;
     const verdict = await context.browserStep({
       step,
       page,
-      typed: pageKey(page.url) === typedPage ? typed : [],
+      typed: here ? typed : [],
+      typedEarlier: here
+        ? typedEarlier
+            .filter(({ document }) => !document || !page.document || document === page.document)
+            .map(({ address, text }) => ({ address, text }))
+        : [],
       subagent: Boolean(turn.execution.parentRunId),
     });
     checkSignal.throwIfAborted();
     if (verdict === 'run' || (typeof verdict === 'object' && 'record' in verdict)) {
-      leftFrom = pageAddress(page.url);
+      leftFrom = leaving(page);
       return {
         ...(verdict === 'run' ? {} : { record: verdict.record }),
         binding: {
@@ -1514,6 +1535,8 @@ export function nodTools(
       }
     const checked = commits(step) ? await check(step, activeSignal) : { binding: {} };
     if ('output' in checked) return { output: checked.output };
+    if (moves.has(step.action) && typed.length)
+      leftFrom = await computer.currentPage(browserId).then(leaving, () => undefined);
     started?.();
     const shouldSkipObserve =
       options?.observe === false &&

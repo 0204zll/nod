@@ -1776,7 +1776,7 @@ async function initializeApplication(
     submitPayment: (turnId, code, paymentId) => payments.submitCode(turnId, code, paymentId),
     refresh,
   });
-  const browserStepArgs = ({ step, page, typed }: BrowserStep) => {
+  const browserStepArgs = ({ step, page, typed, typedEarlier }: BrowserStep) => {
     const {
       timeZone: _timeZone,
       locale: _locale,
@@ -1797,6 +1797,7 @@ async function initializeApplication(
       ...(page.dialog !== undefined ? { dialog: page.dialog } : {}),
       ...(step.action === 'upload' ? { file: basename(step.path) } : {}),
       ...(typed.length ? { typedOnPage: typed } : {}),
+      ...(typedEarlier.length ? { typedAtEarlierAddress: typedEarlier } : {}),
       command,
     };
   };
