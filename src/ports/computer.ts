@@ -98,7 +98,9 @@ export interface BrowserPage {
   origin: string;
   url: string;
   target?: string;
+  document?: string;
   controls?: BrowserControl[];
+  navigates?: boolean;
   submits?: { method: string; to: string } | 'unknown';
   dropTarget?: BrowserControl[];
   dialog?: string;
@@ -236,6 +238,16 @@ export interface Workspace {
     maxBytes: number,
     purpose?: 'attachment' | 'publication',
   ): Promise<Uint8Array>;
-  open(input: { threadId: string; workspacePath: string; signal: AbortSignal }): WorkspaceSession;
+  open(input: {
+    threadId: string;
+    workspacePath: string;
+    signal: AbortSignal;
+    bot?: { id: string; uid: number };
+  }): WorkspaceSession;
+  retireBot?(threadId: string, bot: { id: string; uid: number }): Promise<void>;
+  pruneToolOutputs?(
+    maxAgeMs: number | (() => Promise<number> | number),
+    options?: { signal?: AbortSignal; keep?: ReadonlySet<string> },
+  ): Promise<number>;
   dispose(): void | Promise<void>;
 }

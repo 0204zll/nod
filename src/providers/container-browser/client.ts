@@ -31,7 +31,7 @@ const observationSchema = z
   .strict();
 const controls = z
   .array(z.object({ role: z.string().max(100), name: z.string().max(300) }).strict())
-  .max(3);
+  .max(100);
 
 const pageSchema = z
   .object({
@@ -41,7 +41,9 @@ const pageSchema = z
       .string()
       .regex(/^[0-9a-f]{64}$/)
       .optional(),
+    document: z.string().min(1).max(200).optional(),
     controls: controls.optional(),
+    navigates: z.boolean().optional(),
     submits: z
       .union([z.object({ method: z.string(), to: z.string() }).strict(), z.literal('unknown')])
       .optional(),
@@ -529,8 +531,24 @@ export function createBridgeComputer(options: {
       let settled = false;
       let cancelling = false;
       let drainTimer: ReturnType<typeof setTimeout> | undefined;
+      const effectiveTimeoutMs =
+        options.timeoutMs ??
+        (signal === undefined &&
+        [
+          'currentPage',
+          'cardDestinations',
+          'checkoutImage',
+          'hold',
+          'close',
+          'clear',
+          'discard',
+        ].includes(input.method)
+          ? 60_000
+          : undefined);
       const timer =
-        options.timeoutMs === undefined ? undefined : setTimeout(() => cancel(), options.timeoutMs);
+        effectiveTimeoutMs === undefined
+          ? undefined
+          : setTimeout(() => cancel(), effectiveTimeoutMs);
       const cleanup = () => {
         clearTimeout(timer);
         clearTimeout(drainTimer);

@@ -28,6 +28,7 @@ import type { VaultCardEntry, VaultLoginEntry } from '../src/shared/contracts.ts
 import { parsePasswordCsv } from '../src/shared/password-import.ts';
 import { createPayments } from '../src/server/payments.ts';
 import type { CardEntry } from '../src/ports/computer.ts';
+import { componentProcess } from './runtime-fixtures.ts';
 import { withFailureLog } from '../src/server/failure-log.ts';
 import { cancelTurnOperations } from '../src/server/turn-cancellation.ts';
 import { afterCommit } from '../src/server/transaction.ts';
@@ -2139,6 +2140,8 @@ test('analytics routes collapse private paths to known pages', async () => {
     ['/settings-typo', '/not-found'],
     ['/usage?private=synthetic#private', '/usage'],
     ['/vault?item=synthetic-private-id', '/vault'],
+    ['/artifacts?before=synthetic-private', '/artifacts'],
+    ['/artifacts/synthetic-private-id', '/not-found'],
     ['https://private.invalid/apps?connect=synthetic-private', '/apps'],
     ['/vault/synthetic-private-id', '/not-found'],
     ['/credentials/synthetic-private-id?token=synthetic-private', '/not-found'],
@@ -2158,7 +2161,7 @@ test('analytics routes collapse private paths to known pages', async () => {
 });
 
 test('desktop onboarding saves native preferences once and follows model updates without stale reads', async () => {
-  const result = await runProcess(process.execPath, ['--import', 'tsx', '--input-type=module'], {
+  const result = await runProcess(process.execPath, componentProcess, {
     timeoutMs: 30_000,
     input: String.raw`
 import assert from 'node:assert/strict';
@@ -2192,7 +2195,16 @@ let completions=0;
 let statusListener;
 let modelConnected=true;
 let modelFailure;
+let modelChecking=false;
+let modelAlternative;
+let modelSelected='synthetic-model';
 let modelReads=0;
+const analyticsEvents=[];
+const analyticsClient={
+  init(_key,options){this.options=options;options.loaded?.()},
+  capture(event,properties={}){const value=this.options.before_send({event,properties});if(value)analyticsEvents.push(value)},
+  reset(){},set_config(){},stopSessionRecording(){},startSessionRecording(){},
+};
 window.nodDesktop={
   ready:async()=>{rendererReady++},
   status:async()=>({phase:'ready',runtime:{phase:'preparing'}}),
@@ -2202,12 +2214,14 @@ window.nodDesktop={
   saveSettings:async change=>{saves++;if(failSave)throw new Error('Synthetic native save failed');if(failLogin&&change.launchAtLogin)return store.save({onboardingPreferenceStep:'complete'});return store.save(change)},
 };
 const calls=[];
+const modelsPayload=()=>({connections:modelConnected?[{id:'synthetic',provider:'anthropic',method:'api_key',label:'Synthetic model',managed:false,status:'connected',models:[{id:'synthetic-model',name:'Synthetic model',efforts:['medium'],images:false,contextWindow:1000},{id:'claude-haiku-5-5',name:'Claude Haiku 5.5',efforts:['medium'],images:false,contextWindow:1000}]}]:[],selection:modelConnected?{connectionId:'synthetic',modelId:modelSelected,effort:'medium'}:null,...(modelFailure?{selectionIssue:{reason:modelFailure}}:{})  ,...(modelChecking?{selectionChecking:true}:{}),...(modelFailure&&modelAlternative?{selectionAlternative:modelAlternative}:{})});
 window.fetch=globalThis.fetch=async(url,options={})=>{
  const path=new URL(url,window.location.href).pathname;calls.push(path);
- if(path==='/api/models'){modelReads++;return Response.json({connections:modelConnected?[{id:'synthetic',provider:'anthropic',method:'api_key',label:'Synthetic model',managed:false,status:'connected',models:[{id:'synthetic-model',name:'Synthetic model',efforts:['medium'],images:false,contextWindow:1000}]}]:[],selection:modelConnected?{connectionId:'synthetic',modelId:'synthetic-model',effort:'medium'}:null,...(modelFailure?{selectionIssue:{reason:modelFailure}}:{})})}
+ if(path==='/api/models') {modelReads++;return Response.json(modelsPayload())}
+ if(path==='/api/models/selection'&&options.method==='PUT'){modelSelected=JSON.parse(options.body).modelId;modelFailure=undefined;modelAlternative=undefined;return Response.json(modelsPayload())}
  if(path==='/api/preferences')return Response.json({timeZone:'Europe/Lisbon',locale:'en-GB',hourCycle:'h23',quietHoursEnabled:false,quietStart:'22:00',quietEnd:'08:00',speechReply:'auto',speechVoice:null});
  if(path==='/api/speech')return Response.json({transcription:false,synthesis:false,voices:[],speechVoice:null,speechReply:'auto'});
- if(path==='/api/memory')return Response.json({saving:true,sensitive:false,notes:[],skills:[],archive:[]});
+ if(path==='/api/memory')return Response.json({saving:true,sensitive:false,notes:[],skills:[],archive:[],skillArchive:[],addedSkills:[]});
  if(path==='/api/configuration')return delayApps?new Promise(()=>{}):Response.json({integrationsReady:true});
  if(path==='/api/apps'||path==='/api/apps/catalog')return delayApps?new Promise(()=>{}):Response.json([]);
  if(path==='/api/onboarding/suggestions')return Response.json({ok:true});
@@ -2220,9 +2234,12 @@ const {Onboarding}=await import('./src/web/pages/onboarding/index.tsx');
 globalThis.IS_REACT_ACT_ENVIRONMENT=true;
 const session={user:{id:'synthetic-native-owner',name:'',email:null,avatarUrl:null},settings:{usageData:false,onboardingCompleted:false}};
 const {sessionStore}=await import('./src/web/lib/session.ts');
+const {setAnalyticsClient,configureAnalytics}=await import('./src/web/lib/analytics.ts');
 const {writeStep}=await import('./src/web/pages/onboarding/storage.ts');
 const {onboardingVersion}=await import('./src/shared/onboarding.ts');
 sessionStore.getSnapshot=()=>({session,epoch:0});
+setAnalyticsClient(analyticsClient);
+configureAnalytics({enabled:true,distinctId:'local:synthetic-native-owner',environment:'development'},'web');
 let stream;
 globalThis.EventSource=class{
  static CLOSED=2;
@@ -2377,20 +2394,42 @@ await render();
 await waitFor(()=>button('Continue')?.disabled===true);
 assert.ok(stream);
 modelConnected=true;
+modelChecking=true;
 await changed();
-await waitForModel(()=>button('Continue')?.disabled===false);
+await waitForModel(()=>document.querySelector('.ob-brain-note')?.textContent.includes('Checking that this model answers'));
+assert.equal(button('Continue').disabled,true);
 modelFailure='Synthetic provider rejected the selected model request.';
 await changed();
 await waitForModel(()=>document.querySelector('.ob-brain-connected details')?.textContent.includes(modelFailure));
 assert.ok(document.querySelector('.ob-brain-connected [role="alert"]'));
-assert.equal(button('Continue').disabled,false);
+assert.equal(button('Continue anyway').disabled,false);
+modelAlternative={connectionId:'synthetic',modelId:'claude-haiku-5-5',effort:'medium'};
+modelChecking=false;
+await changed();
+await waitForModel(()=>button('Use Claude Haiku 5.5'));
+session.settings.usageData=true;
+await act(async()=>button('Use Claude Haiku 5.5').click());
+await waitForModel(()=>modelSelected==='claude-haiku-5-5'&&button('Continue')?.disabled===false);
+const selectedEvent=analyticsEvents.find(event=>event.event==='model_selected');
+assert.deepEqual(selectedEvent&&{provider:selectedEvent.properties.provider,entry:selectedEvent.properties.entry,recommended:selectedEvent.properties.recommended,source:selectedEvent.properties.source},{provider:'anthropic',entry:'onboarding',recommended:false,source:'alternative'});
+session.settings.usageData=false;
+modelSelected='synthetic-model';
 await act(async()=>root.unmount());
 assert.equal(stream.closed,true);
 const beforeClosed=modelReads;
 await changed();
 await settle();
 assert.equal(modelReads,beforeClosed);
-modelFailure=undefined;
+modelChecking=true;
+writeStep({owner:session.user.id,step:'about',version:onboardingVersion});
+root=createRoot(document.getElementById('root'));
+await render();
+await waitFor(()=>document.querySelector('[data-step="about"]'));
+await waitForModel(()=>document.querySelector('.ob-dots')?.getAttribute('aria-label')==='Step 2 of 5');
+modelChecking=false;
+await changed();
+await waitForModel(()=>document.querySelector('.ob-dots')?.getAttribute('aria-label')==='Step 2 of 4');
+await act(async()=>root.unmount());
 writeStep({owner:session.user.id,step:'privacy',version:onboardingVersion});
 root=createRoot(document.getElementById('root'));
 const shared=usageShared=>act(async()=>root.render(createElement(Onboarding,{user:session.user,usageShared,onComplete:async()=>{}})));
@@ -2411,7 +2450,7 @@ process.exit(0);
 });
 
 test('visible outputs keep private content out of analytics and fence delayed file actions', async () => {
-  const result = await runProcess(process.execPath, ['--import', 'tsx', '--input-type=module'], {
+  const result = await runProcess(process.execPath, componentProcess, {
     timeoutMs: 60_000,
     input: String.raw`
 import assert from 'node:assert/strict';
@@ -2442,9 +2481,10 @@ const {setAnalyticsClient,configureAnalytics,analyticsForCurrentSession}=await i
 const {setRequestAccount}=await import('./src/web/lib/api.ts');
 const {createElement,act}=await import('react');
 const {createRoot}=await import('react-dom/client');
-const {MessagePresentation}=await import('./src/web/components/message-presentation.tsx');
-const {ArtifactWorkspace}=await import('./src/web/components/artifact-drawer.tsx');
-const {MessageAttachments,conversationFiles}=await import('./src/web/components/attachment-card.tsx');
+const {MessagePresentation,presentationSchema}=await import('./src/web/components/message-presentation.tsx');
+const {ArtifactWorkspace}=await import('./src/web/components/artifact-workspace.tsx');
+const {conversationFiles}=await import('./src/web/components/attachment-files.ts');
+const {MessageAttachments}=await import('./src/web/components/attachment-card.tsx');
 const {FileActions}=await import('./src/web/components/file-actions.tsx');
 globalThis.IS_REACT_ACT_ENVIRONMENT=true;
 setRequestAccount('synthetic-owner-one');
@@ -2519,7 +2559,7 @@ client.capture('answer_choices_selected',{multiple:true,option_count:3,selected_
 check('UI7-choices-bounded',events.at(-1).properties.option_count===3&&events.at(-1).properties.selected_count===2&&!JSON.stringify(events.at(-1)).includes(privateValue)&&!JSON.stringify(events.at(-1)).includes(file.id));
 
 const presentationMessage={id:'private-presentation-message',attachments:[],presentation:chart};
-const presentationWorkspace=()=>createElement(ArtifactWorkspace,{files:conversationFiles([presentationMessage]),className:'test-workspace'},createElement(MessagePresentation,{value:chart,messageId:presentationMessage.id}));
+const presentationWorkspace=()=>createElement(ArtifactWorkspace,{files:conversationFiles([presentationMessage],presentationSchema),className:'test-workspace'},createElement(MessagePresentation,{value:chart,messageId:presentationMessage.id}));
 await render(presentationWorkspace());
 const beforePresentation=count('presentation_viewed');
 await act(async()=>visible('.message-presentation'));
@@ -2567,7 +2607,7 @@ process.exit(0);
 });
 
 test('app completion analytics preserve the originating entry and require an owned confirmed result', async () => {
-  const result = await runProcess(process.execPath, ['--import', 'tsx', '--input-type=module'], {
+  const result = await runProcess(process.execPath, componentProcess, {
     timeoutMs: 30_000,
     input: String.raw`
 import assert from 'node:assert/strict';
@@ -2629,7 +2669,7 @@ process.exit(0);
 });
 
 test('app discovery redirects and managed chat links preserve confirmed connection attribution', async () => {
-  const result = await runProcess(process.execPath, ['--import', 'tsx', '--input-type=module'], {
+  const result = await runProcess(process.execPath, componentProcess, {
     timeoutMs: 30_000,
     input: String.raw`
 import assert from 'node:assert/strict';
@@ -2741,7 +2781,7 @@ process.exit(0);
 });
 
 test('feedback reconciles an uncertain submission and fences a discarded status check', async () => {
-  const result = await runProcess(process.execPath, ['--import', 'tsx', '--input-type=module'], {
+  const result = await runProcess(process.execPath, componentProcess, {
     timeoutMs: 20_000,
     input: String.raw`
 import assert from 'node:assert/strict';
@@ -2885,7 +2925,7 @@ process.exit(0);
 });
 
 test('local settings and successful UI actions preserve consent and owner boundaries', async () => {
-  const result = await runProcess(process.execPath, ['--import', 'tsx', '--input-type=module'], {
+  const result = await runProcess(process.execPath, componentProcess, {
     timeoutMs: 60_000,
     input: String.raw`
 import assert from 'node:assert/strict';
@@ -3033,7 +3073,8 @@ assert.ok(notification);
 notificationCurrent=false;notification.onclick();check('NO1-stale-owner',count('notification_opened')===0);
 notificationCurrent=true;configureAnalytics(undefined);notification.onclick();check('NO1-consent-off',count('notification_opened')===0);
 configureAnalytics(config,'web');notification.onclick();check('NO1-current-click',count('notification_opened')===1);
-const {FileActions,reuseFile}=await import('./src/web/components/file-actions.tsx');
+const {FileActions}=await import('./src/web/components/file-actions.tsx');
+const {reuseFile}=await import('./src/web/components/attachment-files.ts');
 const reused=[];window.addEventListener('nod:attach-artifact',event=>reused.push(event.detail));
 const reuseEvents=()=>events.filter(event=>event.event==='artifact_action'&&event.properties.action==='reuse_requested');
 const artifact={id:'00000000-0000-4000-8000-000000000713',url:'/api/artifacts/00000000-0000-4000-8000-000000000713',name:'SYNTHETIC_PRIVATE_COPY_89271.txt',mimeType:'text/plain',size:12};
@@ -3105,7 +3146,7 @@ process.exit(0);
 });
 
 test('internal file drops record reuse intent without changing attachment acceptance', async () => {
-  const result = await runProcess(process.execPath, ['--import', 'tsx', '--input-type=module'], {
+  const result = await runProcess(process.execPath, componentProcess, {
     timeoutMs: 30_000,
     input: String.raw`
 import assert from 'node:assert/strict';
@@ -3221,7 +3262,7 @@ process.exit(0);
 });
 
 test('desktop startup theme changes use the persisted preference without stale reads', async () => {
-  const result = await runProcess(process.execPath, ['--import', 'tsx', '--input-type=module'], {
+  const result = await runProcess(process.execPath, componentProcess, {
     timeoutMs: 15_000,
     input: String.raw`
 import assert from 'node:assert/strict';
@@ -3381,3 +3422,237 @@ test('route analytics stay in the consent period that accepted the request', asy
     await analytics.shutdown();
   }
 });
+
+test('parseVaultKey validates 32-byte base64 keys', async () => {
+  const { parseVaultKey } = await import('../src/server/vault-crypto.ts');
+  const raw = randomBytes(32);
+  assert.deepEqual(parseVaultKey(raw.toString('base64')), raw);
+  assert.throws(() => parseVaultKey('not-valid-base64'));
+  assert.throws(() => parseVaultKey(randomBytes(16).toString('base64')));
+});
+
+test(
+  'rotateVaultKey re-encrypts all vault tables and integration identity files atomically',
+  { skip: !process.env.TEST_DATABASE_URL, timeout: 30_000 },
+  async () => {
+    const { createCipheriv, createDecipheriv, createHash } = await import('node:crypto');
+    const { mkdir, mkdtemp, readFile, rm, writeFile } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { openVaultValue, sealVaultValue } = await import('../src/server/vault-crypto.ts');
+    const { rotateVaultKey } = await import('../src/server/vault-rotate.ts');
+
+    const schema = `test_rotate_${randomUUID().replaceAll('-', '')}`;
+    const admin = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
+    await admin.query(`CREATE SCHEMA ${schema}`);
+    const pool = new pg.Pool({
+      connectionString: process.env.TEST_DATABASE_URL,
+      options: `-c search_path=${schema}`,
+      connectionTimeoutMillis: 1000,
+    });
+    const dataRoot = await mkdtemp(join(tmpdir(), 'nod-rotate-vault-'));
+    try {
+      const owner = 'local-development';
+      const oldKey = randomBytes(32);
+      const newKey = randomBytes(32);
+      const wrongKey = randomBytes(32);
+      const entryId = randomUUID();
+      const cardId = randomUUID();
+      const grantId = randomUUID();
+
+      await pool.query(`
+        CREATE TABLE vault_entries (id uuid PRIMARY KEY, owner_id text NOT NULL, origin text NOT NULL, ciphertext text NOT NULL);
+        CREATE TABLE vault_cards (id uuid PRIMARY KEY, owner_id text NOT NULL, ciphertext text NOT NULL);
+        CREATE TABLE vault_app_grants (id uuid PRIMARY KEY, owner_id text NOT NULL, ciphertext text NOT NULL);
+        CREATE TABLE channel_settings (owner_id text NOT NULL, provider text NOT NULL, ciphertext text, PRIMARY KEY (owner_id, provider));
+        CREATE TABLE channel_session_keys (owner_id text NOT NULL, slot text NOT NULL, ciphertext text NOT NULL, PRIMARY KEY (owner_id, slot));
+        CREATE TABLE vault_key_check (owner_id text PRIMARY KEY, ciphertext text NOT NULL);
+        CREATE TABLE integration_identities (owner_id text PRIMARY KEY, public_key text NOT NULL);
+      `);
+
+      await pool.query(
+        'INSERT INTO vault_entries(id,owner_id,origin,ciphertext) VALUES($1,$2,$3,$4)',
+        [
+          entryId,
+          owner,
+          'https://example.test',
+          sealVaultValue(
+            oldKey,
+            ['nod-vault-v1', owner, 'https://example.test', entryId],
+            JSON.stringify({ username: 'alice', password: 'synthetic-password' }),
+          ),
+        ],
+      );
+      await pool.query('INSERT INTO vault_cards(id,owner_id,ciphertext) VALUES($1,$2,$3)', [
+        cardId,
+        owner,
+        sealVaultValue(
+          oldKey,
+          ['nod-vault-card-v1', owner, cardId],
+          JSON.stringify({ number: '4111111111111111' }),
+        ),
+      ]);
+      await pool.query('INSERT INTO vault_app_grants(id,owner_id,ciphertext) VALUES($1,$2,$3)', [
+        grantId,
+        owner,
+        sealVaultValue(oldKey, ['nod-app-grant-v1', owner, grantId], 'synthetic-oauth-grant'),
+      ]);
+      await pool.query(
+        'INSERT INTO channel_settings(owner_id,provider,ciphertext) VALUES($1,$2,$3)',
+        [
+          owner,
+          'telegram',
+          sealVaultValue(
+            oldKey,
+            ['nod-channel-settings-v1', owner, 'telegram'],
+            JSON.stringify({ TELEGRAM_BOT_TOKEN: 'synthetic-bot-token' }),
+          ),
+        ],
+      );
+      await pool.query(
+        'INSERT INTO channel_session_keys(owner_id,slot,ciphertext) VALUES($1,$2,$3)',
+        [
+          owner,
+          'creds',
+          sealVaultValue(
+            oldKey,
+            ['nod', 'channel-session', owner, 'whatsapp', 'creds'],
+            'synthetic-wa-session',
+          ),
+        ],
+      );
+      await pool.query('INSERT INTO vault_key_check(owner_id,ciphertext) VALUES($1,$2)', [
+        owner,
+        sealCredential(
+          oldKey,
+          { id: 'key-check', owner_id: owner, origin: 'nod:vault' },
+          { username: '', password: '' },
+        ),
+      ]);
+      await pool.query('INSERT INTO integration_identities(owner_id,public_key) VALUES($1,$2)', [
+        owner,
+        'synthetic-public-key',
+      ]);
+
+      const identityDir = join(dataRoot, 'integration-identity');
+      await mkdir(identityDir, { recursive: true, mode: 0o700 });
+      const identityFile = join(
+        identityDir,
+        `${createHash('sha256').update(owner).digest('hex')}.encrypted`,
+      );
+      const identityPlaintext = Buffer.from('synthetic-ed25519-pkcs8');
+      const nonce = randomBytes(12);
+      const cipher = createCipheriv('aes-256-gcm', oldKey, nonce);
+      cipher.setAAD(Buffer.from(JSON.stringify(['nod-integration-identity-v1', owner])));
+      const encryptedIdentity = Buffer.concat([cipher.update(identityPlaintext), cipher.final()]);
+      const sealedIdentity = Buffer.concat([nonce, cipher.getAuthTag(), encryptedIdentity]);
+      await writeFile(identityFile, sealedIdentity, { mode: 0o600 });
+
+      await assert.rejects(() => rotateVaultKey(pool, { oldKey: wrongKey, newKey, dataRoot }));
+
+      const beforeEntry = (
+        await pool.query<{ ciphertext: string }>('SELECT ciphertext FROM vault_entries')
+      ).rows[0]!.ciphertext;
+      assert.equal(
+        JSON.parse(
+          openVaultValue(
+            oldKey,
+            ['nod-vault-v1', owner, 'https://example.test', entryId],
+            beforeEntry,
+          ),
+        ).password,
+        'synthetic-password',
+      );
+
+      const summary = await rotateVaultKey(pool, { oldKey, newKey, dataRoot });
+      assert.deepEqual(summary, {
+        tables: {
+          vault_entries: 1,
+          vault_cards: 1,
+          vault_app_grants: 1,
+          channel_settings: 1,
+          channel_session_keys: 1,
+          vault_key_check: 1,
+        },
+        identityFiles: 1,
+      });
+
+      const rotatedEntry = (
+        await pool.query<{ ciphertext: string }>('SELECT ciphertext FROM vault_entries')
+      ).rows[0]!.ciphertext;
+      assert.throws(() =>
+        openVaultValue(
+          oldKey,
+          ['nod-vault-v1', owner, 'https://example.test', entryId],
+          rotatedEntry,
+        ),
+      );
+      assert.equal(
+        JSON.parse(
+          openVaultValue(
+            newKey,
+            ['nod-vault-v1', owner, 'https://example.test', entryId],
+            rotatedEntry,
+          ),
+        ).password,
+        'synthetic-password',
+      );
+
+      const rotatedGrant = (
+        await pool.query<{ ciphertext: string }>('SELECT ciphertext FROM vault_app_grants')
+      ).rows[0]!.ciphertext;
+      assert.equal(
+        openVaultValue(newKey, ['nod-app-grant-v1', owner, grantId], rotatedGrant),
+        'synthetic-oauth-grant',
+      );
+
+      const rotatedSettings = (
+        await pool.query<{ ciphertext: string }>('SELECT ciphertext FROM channel_settings')
+      ).rows[0]!.ciphertext;
+      assert.equal(
+        JSON.parse(
+          openVaultValue(newKey, ['nod-channel-settings-v1', owner, 'telegram'], rotatedSettings),
+        ).TELEGRAM_BOT_TOKEN,
+        'synthetic-bot-token',
+      );
+
+      const rotatedSession = (
+        await pool.query<{ ciphertext: string }>('SELECT ciphertext FROM channel_session_keys')
+      ).rows[0]!.ciphertext;
+      assert.equal(
+        openVaultValue(
+          newKey,
+          ['nod', 'channel-session', owner, 'whatsapp', 'creds'],
+          rotatedSession,
+        ),
+        'synthetic-wa-session',
+      );
+
+      const rotatedIdentity = await readFile(identityFile);
+      const decipher = createDecipheriv('aes-256-gcm', newKey, rotatedIdentity.subarray(0, 12), {
+        authTagLength: 16,
+      });
+      decipher.setAAD(Buffer.from(JSON.stringify(['nod-integration-identity-v1', owner])));
+      decipher.setAuthTag(rotatedIdentity.subarray(12, 28));
+      const openedIdentity = Buffer.concat([
+        decipher.update(rotatedIdentity.subarray(28)),
+        decipher.final(),
+      ]);
+      assert.deepEqual(openedIdentity, identityPlaintext);
+
+      const checked = checkedKeyStore(pool, {
+        id: 'test',
+        configured: true,
+        async getKey() {
+          return newKey;
+        },
+      });
+      assert.deepEqual(await checked.getKey(), newKey);
+    } finally {
+      await rm(dataRoot, { recursive: true, force: true });
+      await pool.end();
+      await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await admin.end();
+    }
+  },
+);

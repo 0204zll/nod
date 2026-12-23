@@ -14,7 +14,7 @@ import {
   LockKeyhole,
   MessageCircle,
   MessageSquare,
-} from '../components/icons';
+} from '../ui/icons';
 import type {
   Activity,
   Schedule,
@@ -27,18 +27,20 @@ import { InlineName } from '../components/inline-name';
 import { WorkspaceCommandDialog, WorkspaceCommandLine } from '../components/workspace-command';
 import { pageDataCache } from '../lib/page-data-cache';
 import { api } from '../lib/api';
-import { PageTitle } from '../components/page-title';
 import { NewPlan, PlanToast, ScheduleTask } from '../components/plan-controls';
-import { Button, Loading, Notice } from '../components/ui';
+import { TaskNeedsYou } from '../components/task-reply';
+import { Button, Loading, Notice } from '../ui/ui';
 import { MessageText } from '../components/message';
+import { focusMessage, botPath } from '../lib/bots';
 import { usePageData } from '../hooks/use-page-data';
 import { captureAnalytics } from '../lib/analytics';
+import { desktopRuntimeAvailable } from '../lib/desktop';
 import { formatDateTime, useDateFormat } from '../lib/date-format';
 import { post, errorMessage } from '../lib/api';
 import { ScheduleRow } from './schedule';
 import { ScheduleIdeas } from '../components/schedule-ideas';
-import { LiveLine } from '../components/live-line';
 import { WorkModel } from '../components/model-choices';
+import './tasks.css';
 
 const icons = {
   queued: Clock,
@@ -51,8 +53,6 @@ const icons = {
   cancelled: CircleSlash,
 };
 const closed = (task: Task) => task.status === 'done' || task.status === 'cancelled';
-const showMessage = (messageId: string) =>
-  window.dispatchEvent(new window.CustomEvent('nod:focus-message', { detail: { messageId } }));
 
 function TaskActivity({ id }: { id: string }) {
   const data = usePageData<TaskDetail>(`/api/tasks/${id}`);
@@ -139,9 +139,18 @@ function TaskCommands({ id }: { id: string }) {
   );
 }
 
-export function TaskCard({ task, live }: { task: Task; live?: Activity }) {
+export function TaskCard({
+  task,
+  open,
+  onAnswered,
+}: {
+  task: Task;
+  open?: boolean;
+  onAnswered?(): void;
+}) {
   const headingId = useId();
-  const [expanded, setExpanded] = useState(false);
+  const [toggled, setExpanded] = useState(false);
+  const expanded = open || toggled;
   const [showActivity, setShowActivity] = useState(false);
   const [showCommands, setShowCommands] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -160,21 +169,24 @@ export function TaskCard({ task, live }: { task: Task; live?: Activity }) {
         : 'todo';
   const chevron = <ChevronDown size={16} aria-hidden="true" className="task-preview-chevron" />;
   const handoffMessage = task.browserHandoff ? task.questionMessageId : null;
-  const startMessage = task.questionMessageId ?? task.messageId;
+  const startMessage =
+    task.status === 'done'
+      ? (task.finishMessageId ?? task.messageId)
+      : (task.questionMessageId ?? task.messageId);
   const line =
     expanded && task.status === 'needs_you'
       ? task.now || 'Waiting for your answer'
       : taskHeadline(task);
-  const showLive = live && (task.status === 'working' || task.status === 'queued') ? live : null;
   return (
     <article className="task-preview" data-status={task.status} aria-labelledby={headingId}>
       <h2 className="task-preview-heading">
         <button
           type="button"
-          className={`task-preview-head${showLive ? ' task-preview-head-live' : ''}`}
-          aria-expanded={expanded}
+          className="task-preview-head"
+          aria-expanded={open ? undefined : expanded}
           aria-controls={`${headingId}-body`}
           onClick={() => {
+            if (open) return;
             if (!expanded) captureAnalytics('task_action', { action: 'expand' });
             setExpanded(!expanded);
           }}
@@ -191,22 +203,15 @@ export function TaskCard({ task, live }: { task: Task; live?: Activity }) {
               />
               {taskLabels[task.status]}
             </span>
-            {chevron}
+            {!open && chevron}
           </span>
-          {!showLive && (
-            <span className="task-preview-line">
-              <Markdown allowedElements={[]} unwrapDisallowed>
-                {line}
-              </Markdown>
-            </span>
-          )}
+          <span className="task-preview-line">
+            <Markdown allowedElements={[]} unwrapDisallowed>
+              {line}
+            </Markdown>
+          </span>
         </button>
       </h2>
-      {showLive && (
-        <div className="task-preview-live-line">
-          <LiveLine item={showLive} />
-        </div>
-      )}
       <div
         className="task-preview-disclosure"
         id={`${headingId}-body`}
@@ -227,10 +232,17 @@ export function TaskCard({ task, live }: { task: Task; live?: Activity }) {
                 await pageDataCache.refresh('/api/tasks', true);
               }}
             />
-            {task.status === 'needs_you' && task.question && (
-              <div className="task-preview-question">
-                <MessageText text={task.question} />
-              </div>
+            {task.status === 'needs_you' && (task.question || task.questionMessageId) && (
+              <TaskNeedsYou
+                task={task}
+                active={expanded}
+                onAnswered={onAnswered}
+                onStopTask={async () => {
+                  captureAnalytics('task_action', { action: 'stop' });
+                  await post(`/api/tasks/${task.id}/stop`);
+                  onAnswered?.();
+                }}
+              />
             )}
             {closed(task) && task.result && (
               <div className="task-preview-result">
@@ -297,13 +309,18 @@ export function TaskCard({ task, live }: { task: Task; live?: Activity }) {
               <p className="task-preview-meta">Owner update queued</p>
             )}
             <div className="task-preview-actions">
+              {task.delegation && task.botId && (
+                <Button variant="ghost" size="sm" render={<a href={botPath(task.botId)} />}>
+                  Open {task.delegation.name} →
+                </Button>
+              )}
               {handoffMessage ? (
                 <Button
                   variant="ghost"
                   size="sm"
                   onClick={() => {
                     captureAnalytics('task_action', { action: 'open_browser' });
-                    showMessage(handoffMessage);
+                    focusMessage(handoffMessage, task.botId ?? undefined);
                   }}
                 >
                   <Globe2 size={16} aria-hidden="true" />
@@ -316,7 +333,12 @@ export function TaskCard({ task, live }: { task: Task; live?: Activity }) {
                     size="sm"
                     onClick={() => {
                       captureAnalytics('task_action', { action: 'show_in_chat' });
-                      showMessage(startMessage);
+                      focusMessage(
+                        startMessage,
+                        task.delegation && startMessage === task.delegation.messageId
+                          ? undefined
+                          : (task.botId ?? undefined),
+                      );
                     }}
                   >
                     <MessageSquare size={16} aria-hidden="true" />
@@ -417,8 +439,16 @@ export function Scheduled({
 }) {
   const schedules = usePageData<Schedule[]>('/api/schedules');
   const tasks = usePageData<Task[]>('/api/tasks');
-  const open = (tasks.data ?? []).filter((task) => !closed(task));
   const finished = (tasks.data ?? []).filter(closed);
+  const running = new Set(activity.flatMap((item) => (item.taskId ? [item.taskId] : [])));
+  const open = (tasks.data ?? []).filter(
+    (task) =>
+      !closed(task) &&
+      !(
+        task.messageId &&
+        (task.status === 'queued' || task.status === 'working' || running.has(task.id))
+      ),
+  );
   const upcoming = (schedules.data ?? [])
     .filter((schedule) => schedule.enabled && schedule.nextRun)
     .sort((a, b) => a.nextRun!.localeCompare(b.nextRun!) || a.id.localeCompare(b.id));
@@ -436,7 +466,6 @@ export function Scheduled({
     <div className="content-page secondary-page tasks-page">
       <PlanToast />
       <header className="page-heading secondary-heading">
-        <PageTitle path="/tasks" />
         <div className="secondary-heading-actions">
           <Button variant="ghost" size="sm" onClick={() => onAsk('Show my rules')}>
             Rules
@@ -444,6 +473,11 @@ export function Scheduled({
           {!empty && <NewPlan onAsk={onAsk} />}
         </div>
       </header>
+      {desktopRuntimeAvailable() && (
+        <p className="schedule-computer-note">
+          Scheduled tasks don't run while your computer is off or asleep.
+        </p>
+      )}
       {schedules.error && (
         <LoadError
           what="schedules"
@@ -460,30 +494,6 @@ export function Scheduled({
           retry={tasks.refresh}
         />
       )}
-      {open.length > 0 && (
-        <div className="saved-plan-list open-task-list">
-          {open.map((task) => (
-            <TaskCard
-              key={task.id}
-              task={task}
-              live={activity.find((item) => item.taskId === task.id)}
-            />
-          ))}
-        </div>
-      )}
-      {finished.length > 0 && (
-        <details className="schedule-inactive">
-          <summary>
-            Finished <span>{finished.length}</span>
-            <ChevronDown size={16} aria-hidden="true" />
-          </summary>
-          <div className="saved-plan-list">
-            {finished.map((task) => (
-              <TaskCard key={task.id} task={task} />
-            ))}
-          </div>
-        </details>
-      )}
       {!schedules.data ? (
         schedules.loading && <Pending label="Loading schedules…" />
       ) : (
@@ -496,22 +506,22 @@ export function Scheduled({
                   schedule={schedule}
                   activity={activity}
                   onAsk={onAsk}
-                  defaultOpen={upcoming.length === 1}
                 />
               ))}
             </div>
           ) : empty ? (
             <section className="schedule-empty" aria-labelledby="schedule-empty-title">
               <span className="schedule-empty-icon" aria-hidden="true">
-                <CalendarClock size={32} />
+                <CalendarClock size={18} />
               </span>
-              <h2 id="schedule-empty-title">Your first schedule</h2>
-              <p>
-                Set up a reminder, a regular summary or a check-in. Nod will help you work out what
-                to do and when.
-              </p>
+              <div className="schedule-empty-text">
+                <h2 id="schedule-empty-title">Create your first schedule</h2>
+                <p>
+                  Set up a reminder, a regular summary or a check-in. Nod will help you work out
+                  what to do and when.
+                </p>
+              </div>
               <NewPlan onAsk={onAsk} />
-              <span className="schedule-empty-note">Start with a conversation.</span>
             </section>
           ) : (
             <p className="muted">No upcoming schedules.</p>
@@ -529,15 +539,34 @@ export function Scheduled({
                     schedule={schedule}
                     activity={activity}
                     onAsk={onAsk}
-                    defaultOpen={!upcoming.length && inactive.length === 1}
                   />
                 ))}
               </div>
             </details>
           )}
-          <ScheduleIdeas first={empty} onAsk={onAsk} />
         </>
       )}
+      {open.length > 0 && (
+        <div className="saved-plan-list open-task-list">
+          {open.map((task) => (
+            <TaskCard key={task.id} task={task} />
+          ))}
+        </div>
+      )}
+      {finished.length > 0 && (
+        <details className="schedule-inactive">
+          <summary>
+            Finished <span>{finished.length}</span>
+            <ChevronDown size={16} aria-hidden="true" />
+          </summary>
+          <div className="saved-plan-list">
+            {finished.map((task) => (
+              <TaskCard key={task.id} task={task} />
+            ))}
+          </div>
+        </details>
+      )}
+      {schedules.data && <ScheduleIdeas first={empty} onAsk={onAsk} />}
     </div>
   );
 }
