@@ -11597,15 +11597,17 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
       });
       for (const name of ['Node', 'Element', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement',
-        'HTMLButtonElement', 'Event', 'CustomEvent', 'MutationObserver', 'NodeFilter', 'DocumentFragment'])
+        'HTMLButtonElement', 'Event', 'CustomEvent', 'PopStateEvent', 'MutationObserver', 'NodeFilter', 'DocumentFragment'])
         globalThis[name] = dom.window[name];
       Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
       window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
       window.HTMLElement.prototype.getClientRects = function() { return [{ top: 0, bottom: 40, left: 0, right: 640 }]; };
       window.HTMLElement.prototype.scrollTo = function() {};
+      document.head.innerHTML = '<style>.settings-scroll { overflow-y: auto; }</style>';
       const { createElement, act } = await import('react');
       const { createRoot } = await import('react-dom/client');
       const { AccountSettings } = await import('./src/web/components/account-settings.tsx');
+      const { navigate } = await import('./src/web/lib/navigation.ts');
       const { pageDataCache } = await import('./src/web/lib/page-data-cache.ts');
       let preferences = { quietHoursEnabled: true, quietStart: '22:00', quietEnd: '08:00',
         locale: 'en-GB', timeZone: 'Europe/Lisbon', hourCycle: 'h23', speechReply: 'auto', speechVoice: null };
@@ -11708,14 +11710,66 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         await act(async () => renderSettings());
         await settle();
         await click(document.querySelector('.memory-detail .memory-back'));
+        const scroll = document.querySelector('.settings-scroll');
+        const lastRow = () => [...document.querySelectorAll('.memory-row')].at(-1);
+        const traverse = async action => {
+          await act(async () => {
+            const popped = new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }));
+            action();
+            await popped;
+          });
+          await settle();
+        };
+        const assertReturned = () => {
+          assert.equal(document.querySelector('.memory-detail'), null);
+          assert.equal(scroll.scrollTop, 400);
+          assert.equal(document.activeElement, lastRow());
+        };
+        scroll.scrollTop = 400;
+        await act(async () => scroll.dispatchEvent(new Event('scroll')));
+        for (const leave of [() => document.querySelector('.memory-detail .memory-back').click(),
+          () => window.history.back()]) {
+          await click(lastRow());
+          assert.equal(scroll.scrollTop, 0);
+          await traverse(leave);
+          assertReturned();
+          await traverse(() => window.history.forward());
+          assert.equal(document.querySelector('.memory-detail .memory-text').textContent, 'Source second note');
+          await traverse(() => window.history.back());
+          assertReturned();
+        }
+        const visit = async path => {
+          await act(async () => navigate(path));
+          await settle();
+        };
+        await click(lastRow());
+        const path = window.location.pathname;
+        await visit('/settings/general');
+        await visit(path);
+        await traverse(() => window.history.back());
+        assertReturned();
+        await traverse(() => window.history.back());
+        assert.equal(window.location.pathname, '/settings/general');
+        await traverse(() => window.history.back());
+        assert.equal(document.querySelector('.memory-detail .memory-text').textContent, 'Source second note');
+        await traverse(() => window.history.back());
+        assertReturned();
+        await click(lastRow());
+        await editNote('Synthetic edit before Back');
+        await traverse(() => window.history.back());
+        assert.equal(document.querySelector('.memory-detail textarea').value, 'Synthetic edit before Back');
+        await traverse(() => button('Discard', document.querySelector('.settings-review-dialog')).click());
+        assertReturned();
         await input(document.querySelector('.memory-search input'), 'Source');
         await click([...document.querySelectorAll('.memory-row')].at(-1));
         await click(button('View message'));
         assert.deepEqual(opened, ['synthetic-source-message']);
         assert.equal(document.querySelector('.memory-panel'), null);
         open = true;
+        const entered = window.history.length;
         await act(async () => renderSettings());
         await settle();
+        assert.equal(window.history.length, entered);
         assert.equal(document.querySelector('.memory-detail .memory-text').textContent, 'Source second note');
         await click(document.querySelector('.memory-detail .memory-back'));
         assert.equal(document.querySelector('.memory-search input').value, 'Source');
