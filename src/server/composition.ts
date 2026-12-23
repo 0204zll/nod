@@ -72,8 +72,10 @@ import { privateEmailResult } from './integration-result.ts';
 import { createMailCheck } from './mail-check.ts';
 import type { CredentialKeyStore } from '../ports/key-store.ts';
 import type { Trash } from '../ports/trash.ts';
+import type { ChromeBridge } from '../ports/chrome.ts';
 import type { DesktopControl } from '../ports/desktop.ts';
 import { desktopTrash } from '../providers/trash.ts';
+import { chromeControl } from '../providers/chrome.ts';
 import { desktopControl } from '../providers/desktop.ts';
 import type { KeepAwake } from '../ports/keep-awake.ts';
 import { desktopKeepAwake } from '../providers/keep-awake.ts';
@@ -104,6 +106,7 @@ import { createDiscoveredOAuth } from '../providers/discovered/oauth.ts';
 import { createDiscoveredConnections } from './discovered-connections.ts';
 import { bundledApps } from './app-catalog.ts';
 import { createLocalFiles, isLocalFilesAction } from './local-files.ts';
+import { createChromeBrowser, isChromeAction } from './chrome-browser.ts';
 import { createComputerUse, isComputerAction } from './computer-use.ts';
 import { createAppGrantVault } from './vault-app-grants.ts';
 import { createDockerWorkspace } from '../providers/docker/index.ts';
@@ -133,6 +136,12 @@ import type { FlightSearch } from '../ports/flights.ts';
 import { createAgentRuntime } from '../runtime/index.ts';
 import { coreSkills } from '../runtime/prompt.ts';
 import { createApp } from './app.ts';
+import {
+  protectedLegacyRecoveryOutputs,
+  pruneToolOutputs,
+  startToolOutputRetention,
+  toolOutputRetentionMs,
+} from './output-retention.ts';
 import { traceKey } from './access.ts';
 import { createWorkAdmission, createWorkConsumers } from './work-admission.ts';
 import { createWritingStyleLearning } from './writing-style.ts';
@@ -141,7 +150,7 @@ import { createAgentReactionService } from './agent-reactions.ts';
 import { createApprovals, turnOrigin, turnStartedSideEffect } from './approvals.ts';
 import { createCommunication, publicText } from './communication.ts';
 import { logFailure } from './failure-log.ts';
-import { createTrust } from './trust.ts';
+import { askedBecause, createTrust } from './trust.ts';
 import { untrustedBlock } from '../shared/untrusted.ts';
 import { createProactivity } from './proactivity.ts';
 import {
@@ -160,7 +169,7 @@ import {
 } from './owner-instructions.ts';
 import { localArtifacts } from './artifacts.ts';
 import { memoryFileName, memoryMarkdown } from '../shared/memory-export.ts';
-import { createChannels } from './channels.ts';
+import { channelReplyBot, createChannels } from './channels.ts';
 import { channelConnected, createPhoneOffer } from './phone-offer.ts';
 import { createSleepNotice } from './sleep-notice.ts';
 import { createChannelSettings, managedChannelEnvironment } from './channel-settings.ts';
@@ -227,6 +236,8 @@ import {
   runningTurnFence,
   startThreadWorkers,
   stopSignal,
+  abortTurns,
+  stopThread,
   stopThreadWorkers,
   sweepTurns,
   turnStreamedReply,
@@ -270,6 +281,7 @@ export interface ApplicationAdapters {
   keyStore: CredentialKeyStore;
   trash?: Trash;
   desktop?: DesktopControl;
+  chrome?: ChromeBridge;
   keepAwake?: KeepAwake;
   localFilesHome?: string;
   memoryCurator?: MemoryCurator;
@@ -745,6 +757,7 @@ export function createDefaultAdapters(
     }),
     trash: desktopMode ? desktopTrash() : undefined,
     desktop: desktopMode ? desktopControl() : undefined,
+    chrome: desktopMode ? chromeControl() : undefined,
     keepAwake: desktopMode ? desktopKeepAwake() : undefined,
     workspace: createDockerWorkspace({
       container: env.WORKSPACE_CONTAINER || 'nod-workspace',
@@ -875,18 +888,23 @@ export function createDefaultAdapters(
   };
 }
 
-function appReadRefusal(error: unknown): { coded: boolean; status: 429 | 503 } | undefined {
-  const refusal = z
+function transientAppFailure(error: unknown): { coded: boolean } | undefined {
+  const failure = z
     .object({
       upstreamStatus: z.number().optional(),
       status: z.number().optional(),
       code: z.string().optional(),
+      reason: z.string().optional(),
     })
     .safeParse(error);
-  if (!refusal.success) return undefined;
-  const status = refusal.data.upstreamStatus ?? refusal.data.status;
-  if (status !== 429 && status !== 503) return undefined;
-  return { coded: connectionCode(refusal.data.code) !== undefined, status };
+  if (!failure.success) return undefined;
+  const status = failure.data.upstreamStatus ?? failure.data.status;
+  const transient =
+    status === undefined
+      ? failure.data.reason === 'timeout' || failure.data.reason === 'unavailable'
+      : status === 429 || (status >= 500 && status <= 599);
+  if (!transient) return undefined;
+  return { coded: connectionCode(failure.data.code) !== undefined };
 }
 
 const devTools = developmentMode && !desktopMode;
@@ -1051,7 +1069,7 @@ async function initializeApplication(
   await sweepArtifacts();
   const secrets = environmentSecrets(process.env);
   const redactIntegrationFailure = createErrorRedactor(secrets);
-  const safeIntegrationFailure = (error: unknown) => {
+  const safeIntegrationFailure = (error: unknown, limit = 600) => {
     const status =
       (error as { statusCode?: unknown; status?: unknown } | null)?.statusCode ??
       (error as { status?: unknown } | null)?.status;
@@ -1069,7 +1087,7 @@ async function initializeApplication(
         ? `upstream HTTP ${upstream}: `
         : '';
     const message = error instanceof Error ? error.message : String(error);
-    return `${code}${upstreamCode}${publicText(redactIntegrationFailure(message)).slice(0, 600)}`;
+    return `${code}${upstreamCode}${publicText(redactIntegrationFailure(message)).slice(0, limit)}`;
   };
   adapters.models?.onSecrets((values) => {
     for (const value of values) if (!secrets.includes(value)) secrets.push(value);
@@ -1327,6 +1345,7 @@ async function initializeApplication(
     enqueueTurn,
     refresh,
     ownerChannel: (client) => channels?.ownerChannel(client) ?? Promise.resolve('web'),
+    channelPaired: () => channels?.paired() ?? false,
     firstBrief: {
       connected: async () =>
         (await integrations.connectedApps()).some(({ connectionId }) => Boolean(connectionId)),
@@ -1396,7 +1415,7 @@ async function initializeApplication(
     watchable: (connectionIds, client) => integrations.watchable(connectionIds, client),
     watchState: async (connectionIds) => integrations.watchState(connectionIds),
   });
-  await personal.initialize({ workers: options.workers });
+  await personal.initialize({ workers: false });
   const tasks = createTasks({
     pool,
     ownerId,
@@ -1651,6 +1670,12 @@ async function initializeApplication(
   const previews = adapters.linkPreviews;
   const icon = previews ? cachedIcons((origin) => previews.icon(origin)) : undefined;
   const computerUse = createComputerUse(pool, ownerId, { desktop: adapters.desktop });
+  const chromeBrowser = createChromeBrowser(pool, ownerId, {
+    chrome: adapters.chrome,
+    stopTurns: async (turnIds) => {
+      abortTurns(turnIds);
+    },
+  });
   const localFiles = createLocalFiles(pool, ownerId, {
     dataRoot,
     home: adapters.localFilesHome,
@@ -1660,13 +1685,14 @@ async function initializeApplication(
   const preparationBlocked = async (checkIns = false) => {
     const limit = await ledger.preparationLimit();
     if (checkIns ? limit.reached : limit.exhausted)
-      return 'the monthly preparation allowance is reached';
+      return 'the monthly limit for proactive work is reached';
     const unpriced = adapters.models?.unpricedPreparationModel();
-    if (unpriced) return `${unpriced} has no price, so the preparation allowance cannot bound it`;
+    if (unpriced)
+      return `${unpriced} has no price, so the limit for proactive work cannot bound it`;
   };
   const preparationPause = async () => {
     const prefs = await speechPreferences.get();
-    if (prefs.proactivePaused) return 'automatic preparation is paused';
+    if (prefs.proactivePaused) return 'proactive work is paused';
     if (isQuietTime(prefs)) return 'it is quiet hours';
     return preparationBlocked();
   };
@@ -1750,7 +1776,7 @@ async function initializeApplication(
     submitPayment: (turnId, code, paymentId) => payments.submitCode(turnId, code, paymentId),
     refresh,
   });
-  const browserStepArgs = ({ step, page, typed }: BrowserStep) => {
+  const browserStepArgs = ({ step, page, typed, typedEarlier }: BrowserStep) => {
     const {
       timeZone: _timeZone,
       locale: _locale,
@@ -1771,6 +1797,7 @@ async function initializeApplication(
       ...(page.dialog !== undefined ? { dialog: page.dialog } : {}),
       ...(step.action === 'upload' ? { file: basename(step.path) } : {}),
       ...(typed.length ? { typedOnPage: typed } : {}),
+      ...(typedEarlier.length ? { typedAtEarlierAddress: typedEarlier } : {}),
       command,
     };
   };
@@ -1889,6 +1916,21 @@ async function initializeApplication(
           ),
           { notRun: true },
         );
+      if (isChromeAction(action)) {
+        const result = await chromeBrowser.execute(
+          { threadId: provenance.threadId, turnId: provenance.turnId },
+          action,
+          args,
+          provenance.signal,
+        );
+        await ledger.action(
+          provenance.turnId,
+          action,
+          provenance.basis ?? { kind: 'approved' },
+          actionTarget(action, args, provenance.details),
+        );
+        return result;
+      }
       if (isComputerAction(action)) {
         const result = await computerUse.execute(
           { threadId: provenance.threadId, turnId: provenance.turnId },
@@ -2092,7 +2134,8 @@ async function initializeApplication(
         ['NOD_browser', 'NOD_vault_allow', 'NOD_bug_report_send', 'NOD_workspace_command'].includes(
           action,
         ) ||
-        isComputerAction(action)
+        isComputerAction(action) ||
+        isChromeAction(action)
       )
         return;
       if (action === 'NOD_limits_update') limitsInput.parse(args);
@@ -2470,8 +2513,8 @@ async function initializeApplication(
         throw Object.assign(
           new Error(
             verdict.reason === 'rule'
-              ? "The owner's rules ask before reading this source, so private preparation skips it."
-              : 'The trust check did not allow this read. Private preparation will try again later.',
+              ? "The owner's rules ask before reading this source, so proactive work skips it."
+              : 'The trust check did not allow this read. Proactive work will try again later.',
           ),
           { blocked: verdict.reason === 'rule' },
         );
@@ -2543,7 +2586,6 @@ async function initializeApplication(
   ) => reactToAssistantMessage(messageId, reaction, wake, userMessages, replyChannel);
   let startThreadConsumers: (() => Promise<void>) | undefined;
   if (options.workers !== false) {
-    if (options.heartbeat !== false) await triage.initializeHeartbeat();
     await initializeMemoryLearning({
       boss,
       consumers,
@@ -2874,7 +2916,7 @@ async function initializeApplication(
         const result = await approvals.request(turn, 'NOD_browser', args, {
           signal,
           admit,
-          details: { reason: verdict.reason },
+          details: askedBecause(verdict),
           prepareConfirmation,
         });
         return result && typeof result === 'object' && appConfirmation in result
@@ -2961,7 +3003,7 @@ async function initializeApplication(
               admit,
               details: {
                 ...(botName ? { botName } : {}),
-                ...(verdict.confirm ? { reason: verdict.reason } : {}),
+                ...(verdict.confirm ? askedBecause(verdict) : {}),
               },
             });
           }
@@ -3060,8 +3102,39 @@ async function initializeApplication(
       },
       localFiles: localFiles.available,
       computerUse: computerUse.available,
+      chromeBrowser: chromeBrowser.available,
+      endTurn: (turnId) => chromeBrowser.endTurn(turnId),
       integration: async (turn, action, args, options) => {
         if (action === 'CONNECTED_HTTP') args = structuredClone(args);
+        if (isChromeAction(action)) {
+          const prepared = await chromeBrowser.prepare(turn, action, args, options.signal);
+          if (!chromeBrowser.needsCheck(action)) {
+            await options.admit?.(false, true);
+            return chromeBrowser.execute(turn, action, prepared, options.signal);
+          }
+          const verdict = await trust.check(
+            turn,
+            action,
+            chromeBrowser.checked(action, prepared),
+            options.signal,
+          );
+          await options.admit?.(verdict.confirm);
+          return approvals.request(turn, action, prepared, {
+            allowed: !verdict.confirm,
+            signal: options.signal,
+            run: async () => {
+              const result = await chromeBrowser.execute(turn, action, prepared, options.signal);
+              await ledger.action(
+                turn.turnId,
+                action,
+                verdict.confirm ? { kind: 'approved' } : verdict.basis,
+                actionTarget(action, prepared),
+              );
+              return result;
+            },
+            details: verdict.confirm ? askedBecause(verdict) : {},
+          });
+        }
         if (isComputerAction(action)) {
           if (action === 'COMPUTER_KEEP_OUT') {
             await options.admit?.(false);
@@ -3097,7 +3170,7 @@ async function initializeApplication(
               );
               return result;
             },
-            details: verdict.confirm ? { reason: verdict.reason } : {},
+            details: verdict.confirm ? askedBecause(verdict) : {},
           });
         }
         if (action === 'LOCAL_FILES_KEEP_OUT') {
@@ -3124,8 +3197,16 @@ async function initializeApplication(
             return false;
           }
         };
+        const isComposioAction =
+          !isLocalFilesAction(action) &&
+          action !== 'CONNECTED_HTTP' &&
+          action !== 'CONNECTED_MCP_CALL' &&
+          action !== 'CONNECTED_CLI';
+        const composioPaused = () =>
+          isComposioAction && Boolean(adapters.integrations.connectionBackoff?.());
         const turnAlreadyCommitted = async () =>
           turnStreamedReply(turn.turnId) || (await turnStartedSideEffect(turn.turnId));
+        const scheduledRunActed = () => turnStartedSideEffect(turn.turnId, false);
         const executeApp = async (
           input: Record<string, unknown>,
           binding: string | undefined,
@@ -3142,13 +3223,13 @@ async function initializeApplication(
               work,
             );
           } catch (error) {
-            const interactiveRefusal =
-              work === 'read' && action !== 'SEARCH_TOOLS' ? appReadRefusal(error) : undefined;
+            const interactiveFailure =
+              work === 'read' && action !== 'SEARCH_TOOLS' ? transientAppFailure(error) : undefined;
             if (
-              interactiveRefusal &&
-              !interactiveRefusal.coded &&
+              interactiveFailure &&
+              !interactiveFailure.coded &&
               !hasWorkspaceFiles(input) &&
-              !adapters.integrations.connectionBackoff?.() &&
+              !composioPaused() &&
               !(await turnAlreadyCommitted()) &&
               (await confirmReadRetryIsReadOnly(input, options.signal, true))
             ) {
@@ -3157,7 +3238,7 @@ async function initializeApplication(
               const fenceToken = runningTurnFence(turn.turnId);
               if (fenceToken === undefined) throw error;
               const verifyBeforeRetryDispatch = async () => {
-                if (adapters.integrations.connectionBackoff?.()) throw error;
+                if (composioPaused()) throw error;
                 await withTurnLock(
                   { turnId: turn.turnId, signal: options.signal, fenceToken },
                   async () => {
@@ -3178,27 +3259,45 @@ async function initializeApplication(
                 verifyBeforeRetryDispatch,
               );
             }
-            const refusal = scheduled && work === 'background' ? appReadRefusal(error) : undefined;
-            if (!refusal) throw error;
-            const unresolved = new ScheduledAppReadError(safeIntegrationFailure(error));
+            const scheduledRead = scheduled && work === 'background';
+            const readFailure = (cause: unknown) => {
+              const transient = transientAppFailure(cause);
+              const refused = Boolean(transient && (transient.coded || composioPaused()));
+              return new ScheduledAppReadError(
+                safeIntegrationFailure(cause, refused ? undefined : 2_000),
+                refused,
+                Boolean(transient),
+              );
+            };
+            const failure = scheduledRead ? transientAppFailure(error) : undefined;
+            if (!failure)
+              throw scheduledRead && !options.signal?.aborted ? readFailure(error) : error;
+            const paused = () => !failure.coded && composioPaused();
             if (
-              !refusal.coded ||
+              paused() ||
               hasWorkspaceFiles(input) ||
-              (await turnAlreadyCommitted()) ||
-              !(await confirmReadRetryIsReadOnly(input, options.signal, false))
+              (await scheduledRunActed()) ||
+              !(await confirmReadRetryIsReadOnly(input, options.signal, !failure.coded))
             )
-              throw unresolved;
+              throw readFailure(error);
             await awaitScheduledReadRetry(
               adapters.scheduledReadRetryDelayMs?.() ?? randomScheduledReadRetryDelayMs(),
               options.signal,
             );
             const scheduledFence = runningTurnFence(turn.turnId);
+            let retryStopped: ScheduledAppReadError | undefined;
             const verifyBeforeScheduledRetry = async () => {
-              if (scheduledFence === undefined) throw unresolved;
+              if (scheduledFence === undefined || paused()) {
+                retryStopped = readFailure(error);
+                throw retryStopped;
+              }
               await withTurnLock(
                 { turnId: turn.turnId, signal: options.signal, fenceToken: scheduledFence },
                 async () => {
-                  if (await turnAlreadyCommitted()) throw unresolved;
+                  if (await scheduledRunActed()) {
+                    retryStopped = readFailure(error);
+                    throw retryStopped;
+                  }
                 },
               );
             };
@@ -3216,9 +3315,10 @@ async function initializeApplication(
                 verifyBeforeScheduledRetry,
               );
             } catch (retried) {
-              throw appReadRefusal(retried)
-                ? new ScheduledAppReadError(safeIntegrationFailure(retried))
-                : retried;
+              if (retryStopped) throw retryStopped;
+              throw options.signal?.aborted || retried instanceof ScheduledAppReadError
+                ? retried
+                : readFailure(retried);
             }
           }
         };
@@ -3236,6 +3336,7 @@ async function initializeApplication(
             signal: options.signal,
             admit: options.admit,
             details: {
+              ...(verdict.confirm ? askedBecause(verdict) : {}),
               ...(typeof args.path === 'string' ? { requestedPath: args.path } : {}),
               accessScope:
                 'Enable local file access in the home folder and external drives for work the owner starts. Hidden files, secrets, private system folders and kept-out folders stay blocked. This enables the setting only; the requested file action has not run.',
@@ -3302,6 +3403,7 @@ async function initializeApplication(
         });
         const result = await approvals.request(turn, action, prepared, {
           allowed: !verdict.confirm,
+          ...(verdict.confirm ? {} : { basis: verdict.basis }),
           admit: options.admit,
           signal: options.signal,
           validate: async (client) => {
@@ -3338,7 +3440,7 @@ async function initializeApplication(
             );
             return result;
           },
-          details: verdict.confirm ? { reason: verdict.reason } : {},
+          details: verdict.confirm ? askedBecause(verdict) : {},
           prepareConfirmation: confirmationSession.prepareConfirmation,
         });
         return result;
@@ -3353,6 +3455,7 @@ async function initializeApplication(
   };
   const developerIds = desktopMode ? new Set<string>() : new Set([ownerId]);
   const turnTraceIds = devTools ? developerIds : new Set<string>();
+  let outputRetention: ReturnType<typeof startToolOutputRetention> | undefined;
   const accountSession = createAccountSession({
     analytics,
     model: () => adapters.model,
@@ -3364,6 +3467,9 @@ async function initializeApplication(
     onboardingMissing: async () => (adapters.model.configured ? null : 'brain'),
     traces: adapters.traces?.available ?? false,
     onTraces: (enabled) => adapters.traces?.configure({ enabled }),
+    onToolOutputRetention: (days) => {
+      if (days > 0) outputRetention?.trigger();
+    },
     updatesEmail: onboardingProfile.available,
     usageContext: async () => {
       const count = async (sql: string) =>
@@ -3417,7 +3523,19 @@ async function initializeApplication(
   adapters.models?.register(app, captureAnalytics);
   proactivity.registerRoutes(app);
 
+  const readRetentionMs = async () =>
+    toolOutputRetentionMs((await localAccounts.read(ownerId)).toolOutputRetentionDays);
+  outputRetention = startToolOutputRetention(async () => {
+    const keep = await protectedLegacyRecoveryOutputs(join(dataRoot, 'sessions'));
+    if (workspace.pruneToolOutputs)
+      return workspace.pruneToolOutputs(readRetentionMs, { signal: closing.signal, keep });
+    const maxAgeMs = await readRetentionMs();
+    return maxAgeMs > 0
+      ? pruneToolOutputs(join(dataRoot, 'workspaces'), maxAgeMs, Date.now(), keep)
+      : 0;
+  }, readRetentionMs);
   app.addHook('preClose', async () => {
+    outputRetention?.stop();
     closing.abort();
     await adapters.models?.close();
   });
@@ -3480,6 +3598,7 @@ async function initializeApplication(
   integrations.registerRoutes(app);
   localFiles.registerRoutes(app);
   computerUse.registerRoutes(app);
+  chromeBrowser.registerRoutes(app);
   personal.registerRoutes(app);
   scheduleIdeas.registerRoutes(app);
   phoneOffer.registerRoutes(app);
@@ -3541,6 +3660,8 @@ async function initializeApplication(
     const messaging = setup
       ? await setup.create(await channelSettings!.environment())
       : adapters.messaging!;
+    const relayBot = (channel: string, id?: string, client: Pick<typeof pool, 'query'> = pool) =>
+      channelReplyBot(client, ownerId, channel, id);
     channels = await createChannels(pool, {
       admission,
       ownerId,
@@ -3624,6 +3745,7 @@ async function initializeApplication(
       ) =>
         (
           await userMessages.submit(text, attachments, {
+            botId: await relayBot(channel, replyToMessageId, client),
             sourceId,
             channel,
             client,
@@ -3636,11 +3758,16 @@ async function initializeApplication(
         ).turnId,
       stopSignal,
       messageAccepted: ownerMessageAccepted,
-      answer: (text, channel, replyToMessageId) =>
-        userMessages.answer(text, { channel, replyToMessageId }),
+      answer: async (text, channel, replyToMessageId) =>
+        userMessages.answer(text, {
+          channel,
+          replyToMessageId,
+          botId: await relayBot(channel, replyToMessageId),
+        }),
       acceptApproval: async (client, input) => {
         const { threadId, messageId, approvalId, approved, channel, label, stopSignal } = input;
         await userMessages.submit(label ?? (approved ? 'Approve' : 'Cancel'), [], {
+          botId: await relayBot(channel, messageId, client),
           client,
           threadId,
           channel,
@@ -3652,6 +3779,7 @@ async function initializeApplication(
       acceptInteraction: async (client, input) =>
         (
           await userMessages.submit(input.text, [], {
+            botId: await relayBot(input.channel, input.replyToMessageId, client),
             threadId: input.threadId,
             sourceId: input.sourceId,
             channel: input.channel,
@@ -3672,6 +3800,10 @@ async function initializeApplication(
       };
       void observeChannels();
     }
+  }
+  if (options.workers !== false) {
+    await personal.startWorkers();
+    if (options.heartbeat !== false) await triage.initializeHeartbeat();
   }
   await startThreadConsumers?.();
   await onboardingSuggestions.initialize();
