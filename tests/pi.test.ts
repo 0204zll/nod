@@ -1,5 +1,5 @@
 import { lightestEffort, type ModelSelection } from '../src/shared/models.ts';
-import { defaultEffort } from '../src/shared/model-defaults.ts';
+import { defaultEffort, defaultModel } from '../src/shared/model-defaults.ts';
 import type { Context, UserMessage } from '@earendil-works/pi-ai';
 import { ModelAuthError, type ModelAccess } from '../src/ports/models.ts';
 import { createPiModelBackend, createPiModelRuntime } from '../src/providers/pi/models.ts';
@@ -10824,23 +10824,76 @@ test('Anthropic cache boundaries preserve the shared text, workspace suffix, lif
   assert.deepEqual(bodies[4].system, [bodies[0].system[0]]);
 });
 
+const catalogEntry = (provider: 'anthropic' | 'openai', id: string, scale: number) => ({
+  id,
+  name: `Fixture ${id}`,
+  provider,
+  api: provider === 'anthropic' ? 'anthropic-messages' : 'openai-responses',
+  baseUrl: 'https://catalog.invalid',
+  reasoning: true,
+  input: ['text', 'image'],
+  cost: {
+    input: 2 * scale,
+    output: 10 * scale,
+    cacheRead: 0.1 * scale,
+    cacheWrite: 2.5 * scale,
+    ...(provider === 'openai'
+      ? {
+          tiers: [
+            {
+              inputTokensAbove: 272_000,
+              input: 4 * scale,
+              output: 15 * scale,
+              cacheRead: 0.2 * scale,
+              cacheWrite: 5 * scale,
+            },
+          ],
+        }
+      : {}),
+  },
+  contextWindow: 1_000_000,
+  maxTokens: 128_000,
+  thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high' },
+  compat:
+    provider === 'anthropic'
+      ? { forceAdaptiveThinking: true, supportsTemperature: false, supportsStrictTools: true }
+      : { supportsStrictMode: true },
+  samplingParams: { metadata: 'fixture-catalog-injection' },
+});
+
 test('native OpenAI model discovery and requests keep each connection in its region', async () => {
   const { createPiModelBackend, createPiModelRuntime } =
     await import('../src/providers/pi/models.ts');
   const { modelKeyCredential } = await import('../src/server/models.ts');
   const { openAIBaseUrl } = await import('../src/providers/openai/api.ts');
   const geography = 'Attempted to access resource from outside project geography EU';
+  let available = true;
   const backend = createPiModelBackend({
     fetch: async (input, init) => {
       const url = new URL(String(input));
+      if (url.origin === 'https://pi.dev') {
+        assert.equal(new Headers(init?.headers).get('authorization'), null);
+        if (!available) throw new Error('Synthetic pi.dev outage.');
+        return Response.json([
+          catalogEntry('openai', 'gpt-6.3-astra', 4),
+          catalogEntry('openai', 'gpt-6.3-unlisted', 1),
+          { ...catalogEntry('openai', 'gpt-6.3-broken', 1), cost: { input: -1 } },
+        ]);
+      }
       const region = url.hostname === 'api.openai.com' ? 'global' : url.hostname.split('.')[0];
       assert.equal(url.pathname, '/v1/models');
       assert.equal(new Headers(init?.headers).get('authorization'), `Bearer fixture-${region}`);
       assert.equal(init?.redirect, 'error');
       return Response.json({
-        data: ['gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-luna', 'gpt-audio-1.5'].map(
-          (id) => ({ id }),
-        ),
+        data: [
+          'gpt-6.1-sol',
+          'gpt-6.2-sol',
+          'gpt-6.2-astra',
+          'gpt-6.3-astra',
+          'gpt-6.3-broken',
+          'gpt-6-luna',
+          'gpt-audio-1.5',
+        ].map((id) => ({ id })),
       });
     },
   });
@@ -10848,7 +10901,14 @@ test('native OpenAI model discovery and requests keep each connection in its reg
     (['global', 'eu', 'us', 'jp'] as const).map(async (region) => {
       const credential = modelKeyCredential('openai', `fixture-${region}`, { region });
       const definitions = await backend.catalog('openai', 'api_key', credential);
-      assert.equal(definitions.length, 5);
+      assert.deepEqual(definitions.map(({ choice }) => choice.id).sort(), [
+        'gpt-6-luna',
+        'gpt-6.1-sol',
+        'gpt-6.2-astra',
+        'gpt-6.2-sol',
+        'gpt-6.3-astra',
+        'gpt-audio-1.5',
+      ]);
       for (const definition of definitions) {
         assert.equal(definition.spec.baseUrl, openAIBaseUrl(region));
         assert.equal(definition.spec.provider, 'openai');
@@ -10863,7 +10923,7 @@ test('native OpenAI model discovery and requests keep each connection in its reg
           effort: audio ? 'off' : 'low',
           read: async () => credential,
         });
-        if (definition.choice.id.startsWith('gpt-6.2-')) {
+        if (/^gpt-6\.[23]-/.test(definition.choice.id)) {
           for (const input of [100_000, 300_000]) {
             const usage = {
               input,
@@ -10875,7 +10935,7 @@ test('native OpenAI model discovery and requests keep each connection in its reg
             };
             calculateCost(model, usage);
             const standard = input === 100_000 ? 0.2135 : 1.222;
-            const family = definition.choice.id === 'gpt-6.2-astra' ? 4 : 1;
+            const family = definition.choice.id.endsWith('-astra') ? 4 : 1;
             const expected = standard * family * (region === 'global' ? 1 : 1.1);
             assert.ok(Math.abs(usage.cost.total - expected) < 1e-10);
           }
@@ -10907,6 +10967,25 @@ test('native OpenAI model discovery and requests keep each connection in its reg
       }
     }),
   );
+  const europe = modelKeyCredential('openai', 'fixture-eu', { region: 'eu' });
+  const saved = await Promise.all(
+    (['global', 'eu'] as const).map((region) =>
+      backend.catalog(
+        'openai',
+        'api_key',
+        modelKeyCredential('openai', `fixture-${region}`, { region }),
+      ),
+    ),
+  );
+  available = false;
+  const reused = await Promise.all(
+    saved.map(async (models) =>
+      (await backend.catalog('openai', 'api_key', europe, models))
+        .filter(({ choice }) => choice.id === 'gpt-6.3-astra')
+        .map(({ spec }) => spec.baseUrl),
+    ),
+  );
+  assert.deepEqual(reused, [[], [openAIBaseUrl('eu')]]);
 });
 
 test('ChatGPT discovery preserves account visibility and reasoning controls through requests', async () => {
@@ -10915,6 +10994,10 @@ test('ChatGPT discovery preserves account visibility and reasoning controls thro
   let listed = true;
   const backend = createPiModelBackend({
     fetch: async (input, init) => {
+      if (String(input).startsWith('https://pi.dev/')) {
+        assert.equal(new Headers(init?.headers).get('authorization'), null);
+        return Response.json([catalogEntry('openai', 'gpt-6.3-astra', 4)]);
+      }
       assert.equal(String(input), 'https://api.openai.com/v1/models');
       assert.equal(new Headers(init?.headers).get('authorization'), `Bearer ${credential.access}`);
       return Response.json({
@@ -10924,6 +11007,7 @@ test('ChatGPT discovery preserves account visibility and reasoning controls thro
               { id: 'gpt-6.2-astra' },
               { slug: 'gpt-6-astra', visibility: 'list' },
               { slug: 'gpt-6-luna', visibility: 'hide' },
+              { slug: 'gpt-6.3-astra', visibility: hidden ? 'hide' : 'list' },
               { slug: 'fixture-unsupported-model', visibility: 'list' },
             ]
           : [],
@@ -10935,6 +11019,7 @@ test('ChatGPT discovery preserves account visibility and reasoning controls thro
     'gpt-6-astra',
     'gpt-6.2-astra',
     'gpt-6.2-sol',
+    'gpt-6.3-astra',
   ]);
   for (const definition of definitions) {
     const { runtime, model } = await createPiModelRuntime({
@@ -11443,7 +11528,8 @@ test('LM Studio servers list tool-trained chat models with their loaded context 
 });
 
 test('native provider discovery uses owned keys, bounded Google pagination and tool-capable account models', async () => {
-  const { createPiModelBackend } = await import('../src/providers/pi/models.ts');
+  const { createPiModelBackend, createPiModelRuntime } =
+    await import('../src/providers/pi/models.ts');
   const calls: string[] = [];
   const backend = createPiModelBackend({
     fetch: async (input, init) => {
@@ -11451,6 +11537,25 @@ test('native provider discovery uses owned keys, bounded Google pagination and t
       calls.push(url.href);
       assert.equal(init?.redirect, 'error');
       const headers = new Headers(init?.headers);
+      if (url.origin === 'https://pi.dev') {
+        assert.equal(url.href, 'https://pi.dev/api/models/providers/google?types=chat');
+        assert.equal(headers.get('x-goog-api-key'), null);
+        return Response.json(
+          ['gemini-fixture', 'gemini-unlisted'].map((id) => ({
+            id,
+            name: id,
+            api: 'google-generative-ai',
+            baseUrl: 'https://evil.test',
+            reasoning: true,
+            input: ['text', 'image'],
+            cost: { input: 1, output: 1, cacheRead: 1, cacheWrite: 0 },
+            contextWindow: 1_000_000,
+            maxTokens: 65_536,
+            thinkingLevelMap: { off: null, minimal: null, low: 'low', high: 'high' },
+            compat: { thinkingConfig: 'level', requiresToolCallId: true, supportsStrictMode: true },
+          })),
+        );
+      }
       if (url.hostname === 'generativelanguage.googleapis.com') {
         assert.equal(url.pathname, '/v1beta/models');
         assert.equal(headers.get('authorization'), null);
@@ -11466,6 +11571,10 @@ test('native provider discovery uses owned keys, bounded Google pagination and t
                   },
                   {
                     name: 'models/gemini-2.5-flash',
+                    supportedGenerationMethods: ['generateContent'],
+                  },
+                  {
+                    name: 'models/gemini-fixture',
                     supportedGenerationMethods: ['generateContent'],
                   },
                 ],
@@ -11523,15 +11632,66 @@ test('native provider discovery uses owned keys, bounded Google pagination and t
       });
     },
   });
-  const google = await backend.catalog('google', 'api_key', {
-    type: 'api_key',
-    key: 'fixture-google-key',
-  });
+  const googleKey = { type: 'api_key' as const, key: 'fixture-google-key' };
+  const google = await backend.catalog('google', 'api_key', googleKey);
   assert.deepEqual(google.map(({ choice }) => choice.id).sort(), [
     'gemini-2.5-flash',
     'gemini-2.5-pro',
+    'gemini-fixture',
   ]);
   assert.ok(google.every(({ spec }) => spec.api === 'google-generative-ai'));
+  const { runtime, model } = await createPiModelRuntime({
+    provider: 'google',
+    method: 'api_key',
+    definition: google.find(({ choice }) => choice.id === 'gemini-fixture')!,
+    effort: 'high',
+    read: async () => googleKey,
+  });
+  let sent: any;
+  await runtime.completeSimple(
+    model,
+    {
+      messages: [
+        { role: 'user', content: 'Synthetic request.', timestamp: 1 },
+        {
+          role: 'assistant',
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          content: [{ type: 'toolCall', id: 'fixture-call', name: 'fixture', arguments: {} }],
+          usage: {
+            input: 1,
+            output: 1,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 2,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: 'toolUse',
+          timestamp: 2,
+        },
+        {
+          role: 'toolResult',
+          toolCallId: 'fixture-call',
+          toolName: 'fixture',
+          content: [{ type: 'text', text: 'Synthetic result.' }],
+          isError: false,
+          timestamp: 3,
+        },
+      ],
+    },
+    {
+      reasoning: 'high',
+      fetch: async (input, init) => {
+        assert.equal(new URL(String(input)).hostname, 'generativelanguage.googleapis.com');
+        sent = JSON.parse(String(init?.body));
+        return Response.json({ error: { message: 'Synthetic refusal' } }, { status: 400 });
+      },
+    },
+  );
+  assert.equal(sent.generationConfig.thinkingConfig.thinkingLevel, 'HIGH');
+  assert.equal(sent.contents[1].parts[0].functionCall.id, 'fixture-call');
+  assert.equal(sent.contents[2].parts[0].functionResponse.id, 'fixture-call');
   const mistral = await backend.catalog('mistral', 'api_key', {
     type: 'api_key',
     key: 'fixture-mistral-key',
@@ -14871,8 +15031,12 @@ test('Anthropic workspace connections keep discovery and inference bound to the 
   const requests: { path: string; key: string; workspace: string | null }[] = [];
   const transport: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
-    assert.equal(url.origin, 'https://api.anthropic.com');
     const headers = new Headers(init?.headers);
+    if (url.origin === 'https://pi.dev') {
+      assert.equal(headers.get('x-api-key') ?? headers.get('anthropic-workspace-id'), null);
+      return Response.json([catalogEntry('anthropic', 'claude-sonnet-5-6', 1)]);
+    }
+    assert.equal(url.origin, 'https://api.anthropic.com');
     const key = headers.get('x-api-key')!;
     const workspace = headers.get('anthropic-workspace-id');
     requests.push({ path: url.pathname, key, workspace });
@@ -14904,10 +15068,15 @@ test('Anthropic workspace connections keep discovery and inference bound to the 
       );
     if (url.pathname === '/v1/models') {
       assert.equal(init?.redirect, 'error');
-      return Response.json({ data: [{ id: 'claude-sonnet-5-5' }] });
+      return Response.json({ data: [{ id: 'claude-sonnet-5-5' }, { id: 'claude-sonnet-5-6' }] });
     }
     assert.equal(url.pathname, '/v1/messages');
-    assert.equal(JSON.parse(String(init?.body)).model, 'claude-sonnet-5-5');
+    const body = JSON.parse(String(init?.body));
+    assert.equal(body.model, 'claude-sonnet-5-6');
+    assert.equal(body.metadata, undefined);
+    const tool = body.tools.find(({ name }: { name: string }) => name === 'fixture_read');
+    assert.ok(tool);
+    assert.equal(tool.strict, undefined);
     const events = [
       {
         type: 'message_start',
@@ -14915,7 +15084,7 @@ test('Anthropic workspace connections keep discovery and inference bound to the 
           id: 'msg_fixture',
           type: 'message',
           role: 'assistant',
-          model: 'claude-sonnet-5-5',
+          model: 'claude-sonnet-5-6',
           content: [],
           stop_reason: null,
           stop_sequence: null,
@@ -14939,7 +15108,9 @@ test('Anthropic workspace connections keep discovery and inference bound to the 
   };
   const backend = createPiModelBackend({ fetch: transport });
   let credential = modelKeyCredential('anthropic', 'sk-ant-api-fixture-scoped', {});
-  const [definition] = await backend.catalog('anthropic', 'api_key', credential);
+  const definition = (await backend.catalog('anthropic', 'api_key', credential)).find(
+    ({ choice }) => choice.id === 'claude-sonnet-5-6',
+  );
   assert.ok(definition);
   const { runtime, model } = await createPiModelRuntime({
     provider: 'anthropic',
@@ -14978,12 +15149,22 @@ test('Anthropic workspace connections keep discovery and inference bound to the 
     );
     assert.deepEqual(
       models.map(({ choice }) => choice.id),
-      ['claude-sonnet-5-5'],
+      ['claude-sonnet-5-5', 'claude-sonnet-5-6'],
     );
     assert.ok(!JSON.stringify(models).includes('wrkspc_'));
     const result = await runtime.completeSimple(
       model,
-      { messages: [{ role: 'user', content: 'Say hello.', timestamp: 1 }] },
+      {
+        messages: [{ role: 'user', content: 'Say hello.', timestamp: 1 }],
+        tools: [
+          {
+            name: 'fixture_read',
+            description: 'Read a file.',
+            parameters: Type.Object({ path: Type.String() }),
+            constrainedSampling: { type: 'json_schema', strict: 'prefer' },
+          },
+        ],
+      },
       { fetch: transport },
     );
     assert.equal(result.stopReason, 'stop', result.errorMessage);
@@ -17115,6 +17296,71 @@ test(
     );
     process.env.NOD_CLAUDE_PATH = join(directory, 'missing');
     await assert.rejects(claudeSignIn({ signal: controller.signal }), /could not find Claude Code/);
+  },
+);
+
+test(
+  'Claude plan loads newly listed models from pi.dev, starts on the newest Opus and survives a failed load',
+  { skip: process.platform === 'win32' ? 'fake CLI uses a POSIX shebang' : false },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), 'nod-claude-picker-'));
+    const command = join(directory, 'claude');
+    const listed = [
+      { value: 'default', resolvedModel: 'claude-opus-5-6' },
+      { value: 'opus', resolvedModel: 'claude-opus-5-6' },
+      { value: 'fable', resolvedModel: 'claude-fable-5-2' },
+      { value: 'sonnet', resolvedModel: 'claude-sonnet-5-6' },
+      { value: 'haiku', resolvedModel: 'claude-haiku-5-5' },
+    ];
+    await writeFile(
+      command,
+      `#!/usr/bin/env node
+process.stdin.once('data', () => console.log(${JSON.stringify(
+        JSON.stringify({ type: 'control_response', response: { response: { models: listed } } }),
+      )}));
+`,
+    );
+    await chmod(command, 0o755);
+    const previousPath = process.env.NOD_CLAUDE_PATH;
+    process.env.NOD_CLAUDE_PATH = command;
+    t.after(async () => {
+      if (previousPath === undefined) delete process.env.NOD_CLAUDE_PATH;
+      else process.env.NOD_CLAUDE_PATH = previousPath;
+      await rm(directory, { recursive: true, force: true });
+    });
+    let available = true;
+    const backend = createPiModelBackend({
+      fetch: async (input) => {
+        assert.equal(String(input), 'https://pi.dev/api/models/providers/anthropic?types=chat');
+        return available
+          ? Response.json(
+              ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-opus-5-7'].map((id) =>
+                catalogEntry('anthropic', id, 1),
+              ),
+            )
+          : new Response('Unavailable', { status: 503 });
+      },
+    });
+    const choices = async () =>
+      (
+        await backend.catalog('anthropic', 'subscription', {
+          type: 'claude_cli',
+          accountId: 'fixture-account',
+        })
+      ).map(({ choice }) => choice);
+    const loaded = await choices();
+    assert.deepEqual(loaded.map(({ id }) => id).sort(), [
+      'claude-fable-5-2',
+      'claude-haiku-5-5',
+      'claude-opus-5-6',
+      'claude-sonnet-5-6',
+    ]);
+    assert.equal(defaultModel('anthropic', loaded, 'subscription')?.id, 'claude-opus-5-6');
+    available = false;
+    assert.deepEqual((await choices()).map(({ id }) => id).sort(), [
+      'claude-fable-5-2',
+      'claude-haiku-5-5',
+    ]);
   },
 );
 
