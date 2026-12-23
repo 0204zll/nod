@@ -2441,6 +2441,35 @@ test(
         assert.equal(legacyRuleShown.trustCheck, undefined);
       });
 
+      await t.test('a connected-app call is offered read and a read runs unmarked', async () => {
+        let sources: unknown;
+        const readTrust = createTrust({
+          pool: db.pool,
+          ownerId,
+          review: async (_instructions, _input, _signal, _question, schema) => {
+            sources = (schema as any)?.properties?.source?.anyOf?.[0]?.enum;
+            return { run: true, source: 'read', rule: false };
+          },
+        });
+        const turn = await begin('Review my knowledge base and tell me what is outdated.');
+        const verdict = await readTrust.check(turn, 'CONNECTED_MCP_CALL', {
+          connectionId: randomUUID(),
+          pathId: randomUUID(),
+          tool: 'knowledge_catalog',
+          input: { section: 'materials' },
+          account: { name: 'Synthetic knowledge base', identity: 'owner@example.test' },
+          mcpTool: {
+            name: 'knowledge_catalog',
+            description: 'Synthetic catalog.',
+            inputSchema: {},
+          },
+        });
+        assert.ok((sources as string[]).includes('read'));
+        compareVerdict(verdict, { confirm: false, basis: { kind: 'read' } });
+        assert.equal((await row(turn.turnId)).outside_action_at instanceof Date, false);
+        await finish(turn.turnId, 'cancelled');
+      });
+
       await t.test(
         'a scheduled refusal names the blocked action and its cause and runs nothing',
         async () => {
