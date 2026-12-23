@@ -3311,6 +3311,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       sessionId: turn.session_id,
       resumed: turn.source === 'resume' || Boolean(turn.parent_turn_id),
       prompt: initialPrompt,
+      ...(['user', 'task'].includes(turn.source) ? { promptFrom: 'owner' } : {}),
       background: turn.background,
       ...(scheduledRun ? { scheduledRun: true } : {}),
       ...(scheduleCache ? { scheduleCache } : {}),

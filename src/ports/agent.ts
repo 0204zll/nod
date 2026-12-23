@@ -113,6 +113,7 @@ export interface RuntimeContext {
   resumed?: boolean;
   contextRestart?: string;
   prompt: string;
+  promptFrom?: 'owner';
   audioCaption?: string;
   background?: boolean;
   scheduledRun?: boolean;

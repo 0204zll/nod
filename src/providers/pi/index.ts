@@ -1241,9 +1241,10 @@ export function createPiAgent(options: {
                   result = await runCompact(selected, session.agent.streamFunction);
                 }
                 return {
-                  compaction: actionLedger
-                    ? { ...result, summary: attachActionLedger(result.summary, actionLedger) }
-                    : result,
+                  compaction: {
+                    ...result,
+                    summary: attachActionLedger(result.summary, actionLedger),
+                  },
                 };
               } catch (error) {
                 if (signal.aborted) return { cancel: true };

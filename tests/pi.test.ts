@@ -6826,6 +6826,7 @@ test('an idle chat on a paid model compacts once its prompt cache has lapsed, ke
 });
 
 test('owner context stays out of the system prompt and compaction summaries and is added only when it changes', async (t) => {
+  const { firstInstruction } = await import('../src/runtime/prompt.ts');
   const { createServer } = await import('node:http');
   const { createPiModelBackend } = await import('../src/providers/pi/models.ts');
   const chunk = (value: object) => `data: ${JSON.stringify(value)}\n\n`;
@@ -6914,7 +6915,15 @@ test('owner context stays out of the system prompt and compaction summaries and 
       onEvent: () => {},
     });
     await session.prompt(
-      `Synthetic request ${index}: ${'filler words '.repeat(index === 5 ? 1000 : 200)}`,
+      firstInstruction(
+        {
+          ...context('/fixture'),
+          prompt: `${index === 1 ? 'Never share the pickup address. ' : ''}Synthetic request ${index}: ${'filler words '.repeat(index === 5 ? 1000 : 200)}`,
+          promptFrom: 'owner',
+        },
+        false,
+        new Set(),
+      ),
       [],
     );
     await session.dispose();
@@ -6959,6 +6968,7 @@ test('owner context stays out of the system prompt and compaction summaries and 
       JSON.stringify(six.messages).lastIndexOf('Synthetic request 6'),
   );
   assert.ok(!JSON.stringify(six).includes('Jordi Fixture'));
+  assert.match(JSON.stringify(six.messages), /- decision: owner: Never share the pickup address/);
   const seven = await turn(owner('Private fixture preferences. '.repeat(8000)), 7);
   assert.ok(JSON.stringify(seven).includes('workspaceFile'));
   assert.ok(!JSON.stringify(recorded).includes('Private fixture preferences.'));
