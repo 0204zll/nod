@@ -10891,7 +10891,7 @@ test('native OpenAI model discovery and requests keep each connection in its reg
         assert.equal(new Headers(init?.headers).get('authorization'), null);
         if (!available) throw new Error('Synthetic pi.dev outage.');
         return Response.json([
-          catalogEntry('openai', 'gpt-6.3-astra', 4),
+          catalogEntry('openai', 'gpt-fixture-astra', 4),
           catalogEntry('openai', 'gpt-6.3-unlisted', 1),
           { ...catalogEntry('openai', 'gpt-6.3-broken', 1), cost: { input: -1 } },
         ]);
@@ -10907,6 +10907,7 @@ test('native OpenAI model discovery and requests keep each connection in its reg
           'gpt-6.2-astra',
           'gpt-6.3-astra',
           'gpt-6.3-broken',
+          'gpt-fixture-astra',
           'gpt-6-luna',
           'gpt-audio-1.5',
         ].map((id) => ({ id })),
@@ -10924,6 +10925,7 @@ test('native OpenAI model discovery and requests keep each connection in its reg
         'gpt-6.2-sol',
         'gpt-6.3-astra',
         'gpt-audio-1.5',
+        'gpt-fixture-astra',
       ]);
       for (const definition of definitions) {
         assert.equal(definition.spec.baseUrl, openAIBaseUrl(region));
@@ -10939,7 +10941,7 @@ test('native OpenAI model discovery and requests keep each connection in its reg
           effort: audio ? 'off' : 'low',
           read: async () => credential,
         });
-        if (/^gpt-6\.[23]-/.test(definition.choice.id)) {
+        if (/^gpt-(6\.[23]|fixture)-/.test(definition.choice.id)) {
           for (const input of [100_000, 300_000]) {
             const usage = {
               input,
@@ -10997,7 +10999,7 @@ test('native OpenAI model discovery and requests keep each connection in its reg
   const reused = await Promise.all(
     saved.map(async (models) =>
       (await backend.catalog('openai', 'api_key', europe, models))
-        .filter(({ choice }) => choice.id === 'gpt-6.3-astra')
+        .filter(({ choice }) => choice.id === 'gpt-fixture-astra')
         .map(({ spec }) => spec.baseUrl),
     ),
   );
@@ -11012,7 +11014,7 @@ test('ChatGPT discovery preserves account visibility and reasoning controls thro
     fetch: async (input, init) => {
       if (String(input).startsWith('https://pi.dev/')) {
         assert.equal(new Headers(init?.headers).get('authorization'), null);
-        return Response.json([catalogEntry('openai', 'gpt-6.3-astra', 4)]);
+        return Response.json([catalogEntry('openai', 'gpt-fixture-astra', 4)]);
       }
       assert.equal(String(input), 'https://api.openai.com/v1/models');
       assert.equal(new Headers(init?.headers).get('authorization'), `Bearer ${credential.access}`);
@@ -11021,9 +11023,10 @@ test('ChatGPT discovery preserves account visibility and reasoning controls thro
           ? [
               { slug: 'gpt-6.2-sol', visibility: hidden ? 'hide' : 'list' },
               { id: 'gpt-6.2-astra' },
+              { slug: 'gpt-6.3-astra', visibility: 'list' },
               { slug: 'gpt-6-astra', visibility: 'list' },
               { slug: 'gpt-6-luna', visibility: 'hide' },
-              { slug: 'gpt-6.3-astra', visibility: hidden ? 'hide' : 'list' },
+              { slug: 'gpt-fixture-astra', visibility: hidden ? 'hide' : 'list' },
               { slug: 'fixture-unsupported-model', visibility: 'list' },
             ]
           : [],
@@ -11036,6 +11039,7 @@ test('ChatGPT discovery preserves account visibility and reasoning controls thro
     'gpt-6.2-astra',
     'gpt-6.2-sol',
     'gpt-6.3-astra',
+    'gpt-fixture-astra',
   ]);
   for (const definition of definitions) {
     const { runtime, model } = await createPiModelRuntime({
@@ -11078,7 +11082,7 @@ test('ChatGPT discovery preserves account visibility and reasoning controls thro
     (await backend.catalog('openai', 'subscription', credential))
       .map(({ choice }) => choice.id)
       .sort(),
-    ['gpt-6-astra', 'gpt-6.2-astra'],
+    ['gpt-6-astra', 'gpt-6.2-astra', 'gpt-6.3-astra'],
   );
   listed = false;
   assert.deepEqual(await backend.catalog('openai', 'subscription', credential), []);
