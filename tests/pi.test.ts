@@ -13568,7 +13568,7 @@ test('a busy work model gets one retry, then the same request continues on a bac
   assert.deepEqual(requests, ['fixture-backup']);
 });
 
-test('a turn fallback moves on after Pi gives up or at once on request errors, never after output, on a refusal, a Stop or the selected model overflowing, and sends a backup no primary credentials', async () => {
+test('a turn fallback moves on after Pi gives up or at once on request errors and stream-phase usage limits, never after output, on a refusal, a Stop or the selected model overflowing, and sends a backup no primary credentials', async () => {
   const { createTurnFallback } = await import('../src/providers/pi/fallback.ts');
   const errors: Record<string, string> = {
     busy: '503 Service Unavailable (HTTP 503)',
@@ -13577,6 +13577,9 @@ test('a turn fallback moves on after Pi gives up or at once on request errors, n
     partial: '503 Service Unavailable (HTTP 503)',
     stop: '503 Service Unavailable (HTTP 503)',
     refusal: 'The model declined to answer.',
+    plan: 'OpenAI API error: subscription_sharing_usage_limit_exceeded: user has reached their Subscription Sharing usage limit (HTTP 200)',
+    paced: 'Usage limit reached for tokens per minute (HTTP 200)',
+    late: 'OpenAI API error: subscription_sharing_usage_limit_exceeded: user has reached their Subscription Sharing usage limit (HTTP 200)',
   };
   const model = (id: string) =>
     ({
@@ -13636,9 +13639,13 @@ test('a turn fallback moves on after Pi gives up or at once on request errors, n
             api: 'openai-completions',
             ...(outcome ? { stopReason: 'error' as const, errorMessage: errors[outcome] } : {}),
           } as AssistantMessage;
-          phases.set(message, { requestPhase: outcome === 'refusal' ? 'stream' : 'response' });
+          phases.set(message, {
+            requestPhase: ['refusal', 'plan', 'paced', 'late'].includes(outcome!)
+              ? 'stream'
+              : 'response',
+          });
           const stream = createAssistantMessageEventStream();
-          if (outcome === 'partial')
+          if (outcome === 'partial' || outcome === 'late')
             stream.push({ type: 'text_delta', contentIndex: 0, delta: 'Part', partial: message });
           stream.push(
             outcome
@@ -13713,6 +13720,16 @@ test('a turn fallback moves on after Pi gives up or at once on request errors, n
     ['fixture-work', 'fixture-last'],
   );
 
+  for (const outcome of ['plan', 'paced']) {
+    const limited = setup({ 'fixture-work': [outcome], 'fixture-first': [undefined] });
+    assert.equal((await limited.send(true)).stopReason, 'stop', outcome);
+    assert.deepEqual(
+      limited.calls.map(({ id }) => id),
+      ['fixture-work', 'fixture-first'],
+      outcome,
+    );
+  }
+
   const crowded = setup({
     'fixture-work': ['busy'],
     'fixture-first': ['overflow'],
@@ -13724,7 +13741,7 @@ test('a turn fallback moves on after Pi gives up or at once on request errors, n
     ['fixture-work', 'fixture-first', 'fixture-last'],
   );
 
-  for (const outcome of ['overflow', 'partial', 'stop', 'refusal']) {
+  for (const outcome of ['overflow', 'partial', 'stop', 'refusal', 'late']) {
     const stop = new AbortController();
     const staying = setup({ 'fixture-work': [outcome] }, stop);
     assert.equal((await staying.send(false, stop.signal)).stopReason, 'error');
