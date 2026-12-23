@@ -1,6 +1,6 @@
 import type { Presentation } from './presentation';
 import type { TaskSuggestions } from './onboarding';
-import type { TrustBecause } from './trust';
+import type { AskReason, TrustBecause, TrustCheck } from './trust';
 import type { AnswerChoices } from './answer-choices';
 import type { ModelIssue, ModelSelection } from './models';
 import type { Bot } from './bots';
@@ -15,6 +15,8 @@ import type {
   taskDetail,
   schedule,
   scheduleObservation,
+  channelBlockReason,
+  scheduleRunDelivery,
   scheduleRun,
   scheduleHistory,
 } from './work-contracts';
@@ -95,6 +97,8 @@ export interface MessageApproval {
   body?: string;
   bodyCut?: true;
   cardQuestion?: string;
+  reason?: AskReason;
+  trustCheck?: TrustCheck;
 }
 export interface SubmitMessageResponse {
   threadId: string;
@@ -190,6 +194,8 @@ export type VaultActivityReason =
   | 'injection'
   | 'unrequested'
   | 'rule'
+  | 'check_failed'
+  | 'answer_rejected'
   | 'payment'
   | 'code_typed'
   | 'said_yes'
@@ -334,6 +340,8 @@ export type Schedule = z.infer<typeof schedule>;
 export type ScheduleObservation = z.infer<typeof scheduleObservation>;
 export type ScheduleRun = z.infer<typeof scheduleRun>;
 export type ScheduleHistory = z.infer<typeof scheduleHistory>;
+export type ChannelBlockReason = z.infer<typeof channelBlockReason>;
+export type ScheduleRunDelivery = z.infer<typeof scheduleRunDelivery>;
 export type HourCycle = 'auto' | 'h12' | 'h23';
 export type SpeechReplyMode = 'auto' | 'voice' | 'always' | 'never';
 export interface Preferences {

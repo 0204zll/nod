@@ -87,6 +87,20 @@ export const scheduleObservation = z.discriminatedUnion('status', [
   z.object({ ...observed, status: z.literal('verified'), value: z.string() }),
   z.object({ ...observed, status: z.literal('unavailable'), value: z.null() }),
 ]);
+export const channelBlockReason = z.enum([
+  'message_owner_changed',
+  'question_closed',
+  'channel_access_changed',
+  'reply_window_closed',
+  'message_changed',
+  'presentation_unavailable',
+  'thread_changed',
+]);
+export const scheduleRunDelivery = z.object({
+  target: z.enum(['web', 'telegram', 'whatsapp']),
+  result: z.enum(['sent', 'blocked', 'not_routed', 'waiting', 'not_confirmed', 'nothing_sent']),
+  reason: channelBlockReason.nullable(),
+});
 export const scheduleRun = z.object({
   id: z.uuid(),
   scheduleId: z.uuid(),
@@ -97,6 +111,7 @@ export const scheduleRun = z.object({
   createdAt: instant,
   status: turnStatus,
   error: z.string().nullable(),
+  modelFailed: z.boolean().optional(),
   observation: scheduleObservation.nullable(),
   messageId: z.uuid().nullable(),
   messagePreview: z.string().nullable(),
@@ -104,6 +119,7 @@ export const scheduleRun = z.object({
   attachmentMessageId: z.uuid().nullable(),
   quiet: z.boolean().optional(),
   costUsd: z.number().nullable().optional(),
+  delivery: scheduleRunDelivery.nullable().optional(),
 });
 export const scheduleHistory = z.object({
   runs: z.array(scheduleRun),

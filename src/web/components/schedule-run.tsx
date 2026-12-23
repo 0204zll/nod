@@ -11,9 +11,10 @@ import {
 import { api, errorMessage } from '../lib/api';
 import { browserDateFormat, formatDateTime, formatTime, useDateFormat } from '../lib/date-format';
 import { schedulesPath, uncertainScheduleMutation } from '../lib/schedule-reconciliation';
-import { Check, CircleAlert, Play, Server } from './icons';
+import { Check, CircleAlert, Play, Server } from '../ui/icons';
 import { ModelFailureFix, modelFailureBlocksRetry, NoticeDetails } from './model-failure';
-import { Button } from './ui';
+import { Button } from '../ui/ui';
+import './schedule-run.css';
 
 function runs(count: number) {
   return `${count >= 100 ? '100 or more' : count} ${count === 1 ? 'run' : 'runs'}`;
@@ -129,7 +130,8 @@ export function ScheduleRunTrack({ run }: { run: ScheduleRunPresentation }) {
       : formatDateTime(value, zoned, { weekday: true });
   const skipped = skippedText(run);
   const settled = !failed || restarted;
-  const modelFailure = failed && run.reason ? describeModelFailure(run.reason) : undefined;
+  const modelFailure =
+    failed && run.link === 'models' && run.reason ? describeModelFailure(run.reason) : undefined;
   const reason = !failed
     ? ''
     : modelFailure
@@ -147,7 +149,9 @@ export function ScheduleRunTrack({ run }: { run: ScheduleRunPresentation }) {
         .join(' · ');
   const blocked = run.link === 'usage' || needsInstruction || modelFailureBlocksRetry(modelFailure);
   const headline = failed
-    ? `${run.title} didn't run at ${time(run.dueAt)}`
+    ? run.acted
+      ? `${run.title} ran at ${time(run.startedAt)} but didn't finish`
+      : `${run.title} didn't run at ${time(run.dueAt)}`
     : late
       ? `${run.title} ran late`
       : `${run.title} ran after skipped runs`;
@@ -171,6 +175,8 @@ export function ScheduleRunTrack({ run }: { run: ScheduleRunPresentation }) {
           {reason}
           {needsInstruction && ' Review and save the complete instruction in Scheduled.'}
           {alternative ? ` ${alternative}` : ''}
+          {run.acted &&
+            ' It may already have done something outside Nod, so check that before you run it again.'}
           {late ? ` Tried at ${time(run.startedAt)}, when Nod was running again.` : ''}
         </p>
       ) : (
@@ -197,7 +203,7 @@ export function ScheduleRunTrack({ run }: { run: ScheduleRunPresentation }) {
               Raise the limit
             </a>
           )}
-          {!blocked && <RunNow run={run} onStarted={() => setRestarted(true)} />}
+          {!blocked && !run.acted && <RunNow run={run} onStarted={() => setRestarted(true)} />}
           {run.link === 'server' && (
             <a
               className="chat-notice-link"

@@ -6,7 +6,7 @@ import {
   LockKeyhole,
   MessageSquareText,
   type IconComponent,
-} from './icons';
+} from '../ui/icons';
 import {
   Button,
   Dialog,
@@ -15,9 +15,10 @@ import {
   DialogDescription,
   DialogTitle,
   DialogTrigger,
-} from './ui';
+} from '../ui/ui';
+import './data-sharing.css';
 
-const detailsUrl = 'https://nod.n8n.io/docs/trust/privacy/';
+export const dataSharingDetailsUrl = 'https://nod.n8n.io/docs/trust/privacy/';
 
 function Item({
   icon: Icon,
@@ -120,11 +121,12 @@ export function DataSharing({
         </p>
         <p>
           Turning a switch off stops new sends for that setting. A send already in progress can
-          finish. Ask n8n to delete data sent to its services. For a custom trace service, contact
-          its operator.
+          finish. To ask n8n to delete usage data or conversation traces, include your Analytics ID
+          from Settings → Privacy &amp; data (and your email, if used) when you write to
+          privacy@n8n.io. For a custom trace service, contact its operator.
         </p>
         <div className="data-sharing-actions">
-          <a href={detailsUrl} target="_blank" rel="noreferrer">
+          <a href={dataSharingDetailsUrl} target="_blank" rel="noreferrer">
             Full details <ArrowUpRight size={14} aria-hidden="true" />
           </a>
           <DialogClose render={<Button />}>Got it</DialogClose>

@@ -538,6 +538,7 @@
             "enum": ["queued", "running", "succeeded", "waiting", "failed", "cancelled"]
           },
           "error": { "type": ["string", "null"] },
+          "modelFailed": { "type": "boolean" },
           "observation": {
             "anyOf": [{ "$ref": "#/components/schemas/ScheduleObservation" }, { "type": "null" }]
           },
@@ -564,7 +565,47 @@
             ]
           },
           "quiet": { "type": "boolean" },
-          "costUsd": { "type": ["number", "null"] }
+          "costUsd": { "type": ["number", "null"] },
+          "delivery": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "target": { "type": "string", "enum": ["web", "telegram", "whatsapp"] },
+                  "result": {
+                    "type": "string",
+                    "enum": [
+                      "sent",
+                      "blocked",
+                      "not_routed",
+                      "waiting",
+                      "not_confirmed",
+                      "nothing_sent"
+                    ]
+                  },
+                  "reason": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "message_owner_changed",
+                          "question_closed",
+                          "channel_access_changed",
+                          "reply_window_closed",
+                          "message_changed",
+                          "presentation_unavailable",
+                          "thread_changed"
+                        ]
+                      },
+                      { "type": "null" }
+                    ]
+                  }
+                },
+                "required": ["target", "result", "reason"]
+              },
+              { "type": "null" }
+            ]
+          }
         },
         "required": [
           "id",
