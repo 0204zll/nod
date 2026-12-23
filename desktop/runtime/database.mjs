@@ -9,10 +9,11 @@ import {
   readFile,
   rename,
   rm,
+  stat,
   statfs,
   writeFile,
 } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir, uptime } from 'node:os';
 import { join, resolve, win32 } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -21,24 +22,10 @@ import { availablePort, execute } from './assets.mjs';
 const stateVersion = 1;
 const windowsDllNotFound = 0xc0000135;
 
-export const WINDOWS_POSTGRES_REQUIRED_FILES = [
-  'initdb.exe',
-  'postgres.exe',
-  'pg_ctl.exe',
-  'libpq.dll',
-  'libintl-9.dll',
-  'libiconv-2.dll',
-  'libcrypto-3-x64.dll',
-  'libssl-3-x64.dll',
-  'icuuc67.dll',
-  'icudt67.dll',
-  'vcruntime140.dll',
-  'vcruntime140_1.dll',
-  'msvcp140.dll',
-];
+const windowsDatabasePrograms = ['initdb.exe', 'pg_ctl.exe', 'postgres.exe'];
 
 export function toolEnvironment(tools, platform = process.platform, sourceEnv = process.env) {
-  if (platform !== 'win32') return { PATH: '/usr/bin:/bin', HOME: homedir() };
+  if (platform !== 'win32') return { PATH: '/usr/bin:/bin', HOME: homedir(), LC_ALL: 'C' };
   const environment = Object.fromEntries(
     ['SYSTEMROOT', 'USERPROFILE', 'LOCALAPPDATA', 'TEMP', 'TMP'].flatMap((key) =>
       sourceEnv[key] ? [[key, sourceEnv[key]]] : [],
@@ -49,27 +36,116 @@ export function toolEnvironment(tools, platform = process.platform, sourceEnv = 
   return environment;
 }
 
-export async function missingWindowsDatabaseFiles(tools) {
+function windowsImports(bytes) {
+  const offset = bytes.readUInt32LE(0x3c);
+  if (bytes.toString('latin1', 0, 2) !== 'MZ' || bytes.readUInt32LE(offset) !== 0x4550)
+    throw new Error('The file is not a Windows program.');
+  const sections = bytes.readUInt16LE(offset + 6);
+  const optional = offset + 24;
+  const wide = { 0x10b: false, 0x20b: true }[bytes.readUInt16LE(optional)];
+  if (wide === undefined) throw new Error('The Windows program has an unknown format.');
+  const directories = optional + (wide ? 112 : 96);
+  if (bytes.readUInt32LE(directories - 4) < 2) return [];
+  const table = optional + bytes.readUInt16LE(offset + 20);
+  const position = (rva) => {
+    for (let index = 0; index < sections; index++) {
+      const section = table + index * 40;
+      const start = bytes.readUInt32LE(section + 12);
+      const size = Math.max(bytes.readUInt32LE(section + 8), bytes.readUInt32LE(section + 16));
+      if (rva >= start && rva < start + size) {
+        const at = rva - start + bytes.readUInt32LE(section + 20);
+        if (at < bytes.length) return at;
+      }
+    }
+    throw new Error('The Windows program has a damaged import table.');
+  };
+  const names = [];
+  const imports = bytes.readUInt32LE(directories + 8);
+  for (let entry = imports && position(imports); imports && names.length < 256; entry += 20) {
+    const name = bytes.readUInt32LE(entry + 12);
+    if (!name) break;
+    const start = position(name);
+    const end = bytes.indexOf(0, start);
+    if (end < 0 || end - start > 255)
+      throw new Error('The Windows program has a damaged import table.');
+    names.push(bytes.toString('latin1', start, end).toLowerCase());
+  }
+  return names;
+}
+
+export async function windowsSystemLibraries(system) {
+  return new Set((await readdir(system)).map((name) => name.toLowerCase()));
+}
+
+export async function windowsDatabaseLibraries(tools, windows) {
+  const bundled = new Map(
+    (
+      await readdir(tools).catch((error) => {
+        if (error.code === 'ENOENT') return [];
+        throw error;
+      })
+    ).map((name) => [name.toLowerCase(), name]),
+  );
+  const files = [];
   const missing = [];
-  for (const file of WINDOWS_POSTGRES_REQUIRED_FILES)
-    if (!(await exists(join(tools, file)))) missing.push(file);
-  return missing;
+  const queue = [...windowsDatabasePrograms];
+  for (const seen = new Set(); queue.length;) {
+    let name = queue.shift();
+    if (seen.has(name)) continue;
+    seen.add(name);
+    if (/^(?:api|ext)-ms-/.test(name)) {
+      if (!name.startsWith('api-ms-win-crt-')) continue;
+      name = 'ucrtbase.dll';
+    }
+    const file = bundled.get(name);
+    if (!file) {
+      if (!windows.has(name) && !missing.includes(name)) missing.push(name);
+      continue;
+    }
+    let bytes;
+    try {
+      bytes = await readFile(join(tools, file));
+    } catch (error) {
+      if (error.code === 'ENOENT') {
+        if (!missing.includes(name)) missing.push(name);
+        continue;
+      }
+      throw error;
+    }
+    try {
+      queue.push(...windowsImports(bytes));
+      files.push(file);
+    } catch {
+      if (!missing.includes(name)) missing.push(name);
+    }
+  }
+  return { files, missing };
 }
 
 export async function databaseFailure(
   code,
   message,
   cause,
-  { tools, details, platform = process.platform } = {},
+  {
+    tools,
+    details,
+    platform = process.platform,
+    system = win32.join(process.env.SYSTEMROOT || 'C:\\Windows', 'System32'),
+  } = {},
 ) {
   if (platform === 'win32' && tools) {
-    const missing = await missingWindowsDatabaseFiles(tools).catch(() => []);
+    const { missing } = await windowsSystemLibraries(system)
+      .then((windows) => windowsDatabaseLibraries(tools, windows))
+      .catch(() => ({ missing: [] }));
     if (missing.length)
-      return failure(
-        'NOD_DATABASE_RUNTIME_MISSING',
-        `${message} Required database files are missing from the Nod installation (${missing.join(', ')}). Reinstall Nod or check whether security software quarantined files in the Nod folder.`,
-        cause,
-        details,
+      return Object.assign(
+        failure(
+          'NOD_DATABASE_RUNTIME_MISSING',
+          `${message} Files that its database needs are missing or damaged (${missing.join(', ')}). Reinstall Nod, and check whether security software quarantined files in the Nod folder.`,
+          cause,
+          details,
+        ),
+        { library: missing[0] },
       );
     if (cause?.exitCode === windowsDllNotFound)
       return failure(
@@ -203,17 +279,30 @@ async function lockOwner(data) {
   const lock = await readFile(join(data, 'postmaster.pid'), 'utf8').catch(() => undefined);
   if (lock === undefined) return undefined;
   const lines = lock.split('\n');
-  return { pid: Number(lines[0]), port: Number(lines[3]) };
+  return {
+    pid: Number(lines[0]),
+    started: Number(lines[2]),
+    port: Number(lines[3]),
+    ready: lines[7]?.trim() === 'ready',
+    lock,
+  };
 }
 
 async function stopLeftover({ data, password, pgCtl, env, signal }) {
   const lock = await lockOwner(data);
   if (!lock) return;
+  const beforeBoot = lock.started > 0 && lock.started < Date.now() / 1000 - uptime() - 1;
   for (let attempt = 0; alive(lock.pid) && attempt < 30; attempt++) {
     const client = await connect(lock.port, password, 'postgres').catch((error) => {
-      if (error.code !== '57P03') return null;
+      if (error.code === 'ECONNREFUSED') return null;
+      if (error.code === '28P01' && beforeBoot) return null;
+      if (error.code !== '57P03') throw error;
     });
-    if (client === null) break;
+    if (client === null) {
+      if ((lock.ready || beforeBoot) && (await lockOwner(data))?.lock === lock.lock)
+        await rm(join(data, 'postmaster.pid'), { force: true });
+      return;
+    }
     if (client) {
       const directory = await client
         .query("SELECT current_setting('data_directory') AS value")
@@ -222,19 +311,20 @@ async function stopLeftover({ data, password, pgCtl, env, signal }) {
           () => undefined,
         )
         .finally(() => client.end().catch(() => {}));
-      if (directory && resolve(directory).toLowerCase() === resolve(data).toLowerCase()) {
-        await execute(
-          pgCtl,
-          ['stop', '--pgdata', data, '--mode', 'fast', '--wait', '--timeout', '60'],
-          { env, signal, timeout: 90_000 },
-        );
-        return;
-      }
-      break;
+      if (!directory) return;
+      const [active, expected] = await Promise.all(
+        [directory, data].map((path) => stat(path, { bigint: true })),
+      );
+      if (!active.ino || active.dev !== expected.dev || active.ino !== expected.ino) return;
+      if ((await lockOwner(data))?.lock !== lock.lock) return;
+      return execute(
+        pgCtl,
+        ['stop', '--pgdata', data, '--mode', 'fast', '--wait', '--timeout', '60'],
+        { env, signal, timeout: 90_000 },
+      );
     }
     await delay(1000, undefined, { signal });
   }
-  await rm(join(data, 'postmaster.pid'), { force: true });
 }
 
 export async function openDatabase({ dataRoot, resourcesPath, signal, onEvent }) {
