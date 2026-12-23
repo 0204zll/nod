@@ -192,8 +192,11 @@ const segmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
 const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const tokens = (value: string) =>
   [...segmenter.segment(fold(value))].filter((part) => part.isWordLike).map((part) => part.segment);
-const words = (value: string) =>
-  tokens(value).filter((word) => word.length > 1 || /\p{N}/u.test(word) || cjk.test(word));
+export const words = (value: string) =>
+  tokens(value)
+    .map((word) => word.replace(/['’]s$/, ''))
+    .filter((word) => word.length > 1 || /\p{N}/u.test(word) || cjk.test(word));
+export const allowsPrefix = (term: string) => term.length > 2 || cjk.test(term);
 export const sameKey = (value: string) => tokens(value).join(' ');
 export const same = (a: string, b: string) => {
   const left = sameKey(a);
@@ -380,9 +383,7 @@ export function indexLayout(tree: Tree, options: { tentative?: boolean } = {}) {
 }
 
 const matches = (tokens: string[], term: string) =>
-  tokens.some(
-    (token) => token === term || ((term.length > 2 || cjk.test(term)) && token.startsWith(term)),
-  );
+  tokens.some((token) => token === term || (allowsPrefix(term) && token.startsWith(term)));
 
 const brief = (entry: Entry) => ({
   path: pathOf(entry),
