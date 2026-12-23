@@ -3259,12 +3259,18 @@ async function initializeApplication(
               );
             }
             const scheduledRead = scheduled && work === 'background';
+            const readFailure = (cause: unknown) => {
+              const transient = transientAppFailure(cause);
+              const refused = Boolean(transient && (transient.coded || composioPaused()));
+              return new ScheduledAppReadError(
+                safeIntegrationFailure(cause, refused ? undefined : 2_000),
+                refused,
+                Boolean(transient),
+              );
+            };
             const failure = scheduledRead ? transientAppFailure(error) : undefined;
             if (!failure)
-              throw scheduledRead && !options.signal?.aborted
-                ? new ScheduledAppReadError(safeIntegrationFailure(error, 2_000), false)
-                : error;
-            const unresolved = new ScheduledAppReadError(safeIntegrationFailure(error));
+              throw scheduledRead && !options.signal?.aborted ? readFailure(error) : error;
             const paused = () => !failure.coded && composioPaused();
             if (
               paused() ||
@@ -3272,7 +3278,7 @@ async function initializeApplication(
               (await scheduledRunActed()) ||
               !(await confirmReadRetryIsReadOnly(input, options.signal, !failure.coded))
             )
-              throw unresolved;
+              throw readFailure(error);
             await awaitScheduledReadRetry(
               adapters.scheduledReadRetryDelayMs?.() ?? randomScheduledReadRetryDelayMs(),
               options.signal,
@@ -3281,15 +3287,15 @@ async function initializeApplication(
             let retryStopped: ScheduledAppReadError | undefined;
             const verifyBeforeScheduledRetry = async () => {
               if (scheduledFence === undefined || paused()) {
-                retryStopped = unresolved;
-                throw unresolved;
+                retryStopped = readFailure(error);
+                throw retryStopped;
               }
               await withTurnLock(
                 { turnId: turn.turnId, signal: options.signal, fenceToken: scheduledFence },
                 async () => {
                   if (await scheduledRunActed()) {
-                    retryStopped = unresolved;
-                    throw unresolved;
+                    retryStopped = readFailure(error);
+                    throw retryStopped;
                   }
                 },
               );
@@ -3311,9 +3317,7 @@ async function initializeApplication(
               if (retryStopped) throw retryStopped;
               throw options.signal?.aborted || retried instanceof ScheduledAppReadError
                 ? retried
-                : transientAppFailure(retried)
-                  ? new ScheduledAppReadError(safeIntegrationFailure(retried))
-                  : new ScheduledAppReadError(safeIntegrationFailure(retried, 2_000), false);
+                : readFailure(retried);
             }
           }
         };

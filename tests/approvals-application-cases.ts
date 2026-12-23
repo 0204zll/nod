@@ -227,7 +227,7 @@ export const approvalCases = inParts(
     const readOnlySeenSchemas: Array<{ action: string; schema: Record<string, unknown> }> = [];
     let appOutage = false;
     let connectionWait: IntegrationBackoff | undefined;
-    let appRefusal: { status?: number; code?: string; reason?: string } | undefined;
+    let appRefusal: { status?: number; code?: string; reason?: string; draft?: string } | undefined;
     let scheduledReadRetryDelay = () => 150;
     let appSessions = 0;
     let unoffered: string | undefined;
@@ -804,7 +804,7 @@ export const approvalCases = inParts(
             session.execute = async (...input) => {
               executedApps.push(input[0]);
               if (input[0] === 'GMAIL_GET_DRAFT') draftReadArgs.push({ ...input[1] });
-              if (appRefusal)
+              if (appRefusal && (!appRefusal.draft || appRefusal.draft === input[1]?.draft_id))
                 throw Object.assign(
                   new Error(
                     `${appRefusal.code ? `${appRefusal.code}, ` : ''}${appRefusal.status ? `HTTP ${appRefusal.status}` : 'Synthetic connection reset'}`,
@@ -2878,16 +2878,20 @@ export const approvalCases = inParts(
             );
 
             await t.test(
-              'a refusal without a connection-service code is not retried while the connection service is paused',
+              'a pause that starts during the retry wait blocks the run even after another read worked',
               async () => {
-                appRefusal = { status: 503 };
+                appRefusal = { status: 503, draft: 'refused-draft' };
                 scheduledReadRetryDelay = () => 300;
                 const before = executedApps.length;
+                const errors = batchErrors.length;
                 const prompt = `Synthetic retry uncoded paused ${randomUUID()}`;
-                plans.set(prompt, {
-                  tool: 'apps',
-                  action: 'GMAIL_GET_DRAFT',
-                  args: { draft_id: 'synthetic-draft' },
+                batches.set(prompt, {
+                  subagents: false,
+                  calls: ['synthetic-draft', 'refused-draft'].map((draft_id) => ({
+                    tool: 'apps',
+                    action: 'GMAIL_GET_DRAFT',
+                    args: { args: { draft_id } },
+                  })),
                 });
                 try {
                   const turn = await enqueueTurn(prompt, {
@@ -2895,12 +2899,18 @@ export const approvalCases = inParts(
                     parentTurnId: parent,
                     background: true,
                   });
-                  for (let attempt = 0; attempt < 300 && executedApps.length === before; attempt++)
+                  for (
+                    let attempt = 0;
+                    attempt < 300 && executedApps.length < before + 2;
+                    attempt++
+                  )
                     await delay(10);
                   connectionWait = { until: Date.now() + 120_000, status: 503 };
                   await waitFor(turn, 'failed');
                   await delay(100);
-                  assert.equal(executedApps.length, before + 1);
+                  assert.equal(executedApps.length, before + 2);
+                  assert.equal(batchErrors.length, errors + 1);
+                  assert.match(batchErrors.at(-1)!, /Continue with any available fallback/);
                 } finally {
                   scheduledReadRetryDelay = () => 30;
                   connectionWait = undefined;

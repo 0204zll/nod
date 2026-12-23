@@ -492,9 +492,12 @@ export function createAgentRuntime(dependencies: {
     let modelIncomplete: 'output' | 'context' | undefined;
     let scheduledReadFailure: string | undefined;
     let appReadFailure: string | undefined;
+    let appSearchFailure: string | undefined;
     let appReadSucceeded = false;
+    let appActed = false;
+    const appOutages = new Map<string, string>();
     const scheduleBlocked = () =>
-      scheduledReadFailure ?? (appReadSucceeded ? undefined : appReadFailure);
+      scheduledReadFailure ?? (appReadSucceeded ? undefined : (appReadFailure ?? appSearchFailure));
     let otherToolSucceeded = false;
     let scheduleCompleted = false;
     const progress = toolProgress();
@@ -1091,11 +1094,13 @@ export function createAgentRuntime(dependencies: {
               scheduledReadFailure = failure;
               otherToolSucceeded = false;
               scheduleCompleted = false;
+            } else if ((params as { action?: unknown } | null)?.action === 'SEARCH_TOOLS') {
+              appSearchFailure = failure;
             } else {
               appReadFailure ??= failure;
             }
             throw new Error(
-              `${failure}\n${error.refused ? 'Continue with any available fallback.' : 'Correct the call or read another source; the run fails only if no app read succeeds.'} If you fulfill the schedule another way, use send_message with intent "final" and scheduleCompleted true. Use empty text if no reply is needed. If this failure still prevents completion, end without a final reply: Nod marks the run failed, tells the owner why, and does not retry it.`,
+              `${failure}\n${error.refused ? 'Continue with any available fallback.' : 'Correct the call or read another source; the run fails if no app read succeeds, or if an app that is down stays unread and the owner gets no message.'} If you fulfill the schedule another way, use send_message with intent "final" and scheduleCompleted true. Use empty text if no reply is needed. If this failure still prevents completion, end without a final reply: Nod marks the run failed, tells the owner why, and does not retry it.`,
             );
           }
           if (
@@ -1398,22 +1403,33 @@ export function createAgentRuntime(dependencies: {
             const gate = admissions.getStore()?.admit;
             let ranAsRead = false;
             let reportedReadResult: boolean | undefined;
-            const result = await context.integration(
-              action,
-              args,
-              callSignal,
-              async (asks: boolean, read?: boolean) => {
-                if (read && !asks && action !== 'SEARCH_TOOLS') ranAsRead = true;
-                await admit?.(asks, read);
-                await gate?.(asks, read);
-              },
-              nestedCalls.getStore(),
-              (succeeded: boolean) => {
-                reportedReadResult = succeeded;
-              },
-            );
-            if (ranAsRead && (reportedReadResult ?? integrationResultSucceeded(action, result)))
-              appReadSucceeded = true;
+            const source = JSON.stringify([action, args.connectionId, args.tool]);
+            const result = await context
+              .integration(
+                action,
+                args,
+                callSignal,
+                async (asks: boolean, read?: boolean) => {
+                  if (read && !asks && action !== 'SEARCH_TOOLS') ranAsRead = true;
+                  await admit?.(asks, read);
+                  await gate?.(asks, read);
+                },
+                nestedCalls.getStore(),
+                (succeeded: boolean) => {
+                  reportedReadResult = succeeded;
+                },
+              )
+              .catch((error: unknown) => {
+                if (error instanceof ScheduledAppReadError && error.outage)
+                  appOutages.set(source, (dependencies.redactError ?? String)(error.message));
+                throw error;
+              });
+            if (reportedReadResult ?? integrationResultSucceeded(action, result)) {
+              appOutages.delete(source);
+              if (action === 'SEARCH_TOOLS') appSearchFailure = undefined;
+              else if (ranAsRead) appReadSucceeded = true;
+              else appActed = true;
+            }
             return result;
           },
           manage: async (action: string, args: Record<string, unknown>) => {
@@ -2152,7 +2168,17 @@ export function createAgentRuntime(dependencies: {
           : '';
       waitingForUser = status !== 'succeeded';
       completed = true;
-      const blocked = scheduleBlocked();
+      const unread =
+        context.scheduledRun &&
+        !context.proactivity &&
+        !spokenReply &&
+        !lastPresentation &&
+        !reported &&
+        !taskRecorded &&
+        !appActed
+          ? appOutages.values().next().value
+          : undefined;
+      const blocked = scheduleBlocked() ?? unread;
       if (status === 'succeeded' && blocked && !scheduleCompleted)
         return {
           status: 'failed',
