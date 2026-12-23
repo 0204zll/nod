@@ -23,7 +23,7 @@ import {
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { PassThrough } from 'node:stream';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import Fastify from 'fastify';
 import { promisify } from 'node:util';
@@ -3993,4 +3993,685 @@ test('docker workspace polls through transient daemon or container restarts with
   await abortWorkspace.dispose();
   await pending;
   assert.ok(Date.now() - started < 1_000);
+});
+
+test('tool output retention prunes expired workspace outputs while preserving fresh files, legacy recovery files, and symlinks', async () => {
+  const { utimes } = await import('node:fs/promises');
+  const {
+    protectedLegacyRecoveryOutputs,
+    pruneToolOutputs,
+    startToolOutputRetention,
+    toolOutputRetentionMs,
+  } = await import('../src/server/output-retention.ts');
+  assert.equal(toolOutputRetentionMs(0), 0);
+  assert.equal(toolOutputRetentionMs(7), 7 * 86_400_000);
+  assert.equal(toolOutputRetentionMs(30), 30 * 86_400_000);
+  assert.equal(toolOutputRetentionMs(90), 90 * 86_400_000);
+  let currentRetention: 0 | 7 | 30 | 90 = 0;
+  const prunedAges: number[] = [];
+  const retention = startToolOutputRetention(
+    async (maxAgeMs) => {
+      prunedAges.push(maxAgeMs);
+      return 0;
+    },
+    async () => toolOutputRetentionMs(currentRetention),
+    60_000,
+  );
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(prunedAges, []);
+    currentRetention = 30;
+    retention.trigger();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(prunedAges, [30 * 86_400_000]);
+    currentRetention = 0;
+    retention.trigger();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(prunedAges, [30 * 86_400_000]);
+  } finally {
+    retention.stop();
+  }
+
+  const root = await mkdtemp(join(tmpdir(), 'nod-output-retention-'));
+  const sessions = await mkdtemp(join(tmpdir(), 'nod-output-sessions-'));
+  const external = await mkdtemp(join(tmpdir(), 'nod-output-external-'));
+  try {
+    const compactionHash = 'a'.repeat(64);
+    const shrunkUserHash = 'b'.repeat(64);
+    const toolHash = 'c'.repeat(64);
+    const chainedCompactionHash = 'd'.repeat(64);
+    const deepCompactionHash = 'e'.repeat(64);
+    const recoveryRefHash = 'f'.repeat(64);
+    const sessionDir = join(sessions, 'thread-1');
+    await mkdir(sessionDir, { recursive: true });
+    await writeFile(
+      join(sessionDir, 'session.jsonl'),
+      [
+        JSON.stringify({ type: 'session', id: 's1', cwd: sessionDir }),
+        JSON.stringify({
+          type: 'compaction',
+          id: 'c1',
+          parentId: null,
+          summary: JSON.stringify({ workspaceFile: `.nod/outputs/${compactionHash}.txt` }),
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'm1',
+          parentId: 'c1',
+          message: { role: 'user', content: [{ type: 'text', text: 'original' }] },
+        }),
+        JSON.stringify({
+          type: 'context_edit',
+          id: 'e1',
+          parentId: 'm1',
+          targetId: 'm1',
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({ workspaceFile: `.nod/outputs/${shrunkUserHash}.json` }),
+            },
+          ],
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'm2',
+          parentId: 'e1',
+          message: {
+            role: 'toolResult',
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({ workspaceFile: `.nod/outputs/${toolHash}.txt` }),
+              },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'context_edit',
+          id: 'e2',
+          parentId: 'm2',
+          targetId: 'm2',
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({ workspaceFile: `.nod/outputs/${toolHash}.txt` }),
+            },
+          ],
+        }),
+      ].join('\n') + '\n',
+    );
+
+    const outputs = join(root, 'thread-1', '.nod', 'outputs');
+    const recovery = join(root, 'thread-1', '.nod', 'recovery');
+    const runOutputs = join(root, 'thread-1', '.nod', 'runs', 'run-1', '.nod', 'outputs');
+    const taskOutputs = join(root, 'thread-1', 'tasks', 'task-1', '.nod', 'outputs');
+    const taskRunOutputs = join(
+      root,
+      'thread-1',
+      'tasks',
+      'task-1',
+      '.nod',
+      'runs',
+      'run-2',
+      '.nod',
+      'outputs',
+    );
+    const botOutputs = join(root, 'thread-1', 'bots', 'bot-1', '.nod', 'outputs');
+    const botTaskOutputs = join(
+      root,
+      'thread-1',
+      'bots',
+      'bot-1',
+      'tasks',
+      'task-2',
+      '.nod',
+      'outputs',
+    );
+    const externalOutputs = join(external, 'outputs');
+    await mkdir(outputs, { recursive: true });
+    await mkdir(recovery, { recursive: true });
+    await mkdir(runOutputs, { recursive: true });
+    await mkdir(taskOutputs, { recursive: true });
+    await mkdir(taskRunOutputs, { recursive: true });
+    await mkdir(botOutputs, { recursive: true });
+    await mkdir(botTaskOutputs, { recursive: true });
+    await mkdir(externalOutputs, { recursive: true });
+    await mkdir(join(root, 'thread-symlink'), { recursive: true });
+    await symlink(external, join(root, 'thread-symlink', '.nod'));
+    await mkdir(join(root, 'thread-1', '.nod', 'runs', 'run-symlink'), { recursive: true });
+    await symlink(external, join(root, 'thread-1', '.nod', 'runs', 'run-symlink', '.nod'));
+
+    const expired = join(outputs, 'expired.txt');
+    const expiredToolRef = join(outputs, `${toolHash}.txt`);
+    const legacyCompaction = join(outputs, `${compactionHash}.txt`);
+    const chainedCompaction = join(outputs, `${chainedCompactionHash}.txt`);
+    const deepCompaction = join(outputs, `${deepCompactionHash}.txt`);
+    const recoveryRef = join(outputs, `${recoveryRefHash}.txt`);
+    const legacyShrunkMeta = join(outputs, `${shrunkUserHash}.json`);
+    const legacyShrunkPart = join(outputs, `${shrunkUserHash}-0.png`);
+    const fresh = join(outputs, 'fresh.txt');
+    const recoveryFile = join(recovery, 'compaction.txt');
+    const runExpired = join(runOutputs, 'expired.txt');
+    const taskExpired = join(taskOutputs, 'expired.txt');
+    const taskRunExpired = join(taskRunOutputs, 'expired.txt');
+    const botExpired = join(botOutputs, 'expired.txt');
+    const botTaskExpired = join(botTaskOutputs, 'expired.txt');
+    const externalVictim = join(externalOutputs, 'victim.txt');
+    const outside = join(root, 'thread-1', 'keep.txt');
+    const link = join(outputs, 'linked.txt');
+    await writeFile(expired, 'old');
+    await writeFile(expiredToolRef, 'old-tool');
+    await writeFile(
+      legacyCompaction,
+      JSON.stringify({ previousSummary: `.nod/outputs/${chainedCompactionHash}.txt` }),
+    );
+    await writeFile(
+      chainedCompaction,
+      JSON.stringify({ previousSummary: `.nod/outputs/${deepCompactionHash}.txt` }),
+    );
+    await writeFile(deepCompaction, 'keep-deep-compaction');
+    await writeFile(recoveryRef, 'keep-referenced-by-recovery');
+    await writeFile(legacyShrunkMeta, 'keep-legacy-shrunk-meta');
+    await writeFile(legacyShrunkPart, 'keep-legacy-shrunk-part');
+    await writeFile(fresh, 'new');
+    await writeFile(
+      recoveryFile,
+      JSON.stringify({ previousSummary: `.nod/outputs/${recoveryRefHash}.txt` }),
+    );
+    await writeFile(runExpired, 'old-run');
+    await writeFile(taskExpired, 'old-task');
+    await writeFile(taskRunExpired, 'old-task-run');
+    await writeFile(botExpired, 'old-bot');
+    await writeFile(botTaskExpired, 'old-bot-task');
+    await writeFile(externalVictim, 'do-not-delete');
+    await writeFile(outside, 'user-file');
+    await symlink(outside, link);
+
+    const now = Date.now();
+    const tenDaysAgo = new Date(now - 10 * 86_400_000);
+    for (const file of [
+      expired,
+      expiredToolRef,
+      legacyCompaction,
+      chainedCompaction,
+      deepCompaction,
+      recoveryRef,
+      legacyShrunkMeta,
+      legacyShrunkPart,
+      recoveryFile,
+      runExpired,
+      taskExpired,
+      taskRunExpired,
+      botExpired,
+      botTaskExpired,
+      externalVictim,
+      outside,
+    ])
+      await utimes(file, tenDaysAgo, tenDaysAgo);
+
+    const keep = await protectedLegacyRecoveryOutputs(sessions);
+    assert.deepEqual([...keep].sort(), [compactionHash, shrunkUserHash]);
+
+    const removed = await pruneToolOutputs(root, 7 * 86_400_000, now, keep);
+    assert.equal(removed, 7);
+    assert.equal(existsSync(expired), false);
+    assert.equal(existsSync(expiredToolRef), false);
+    assert.equal(existsSync(runExpired), false);
+    assert.equal(existsSync(taskExpired), false);
+    assert.equal(existsSync(taskRunExpired), false);
+    assert.equal(existsSync(botExpired), false);
+    assert.equal(existsSync(botTaskExpired), false);
+    assert.equal(existsSync(legacyCompaction), true);
+    assert.equal(existsSync(chainedCompaction), true);
+    assert.equal(existsSync(deepCompaction), true);
+    assert.equal(existsSync(recoveryRef), true);
+    assert.equal(existsSync(legacyShrunkMeta), true);
+    assert.equal(existsSync(legacyShrunkPart), true);
+    assert.equal(existsSync(fresh), true);
+    assert.equal(existsSync(recoveryFile), true);
+    assert.equal(existsSync(externalVictim), true);
+    assert.equal(existsSync(outside), true);
+    assert.equal(existsSync(link), true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(sessions, { recursive: true, force: true });
+    await rm(external, { recursive: true, force: true });
+  }
+});
+
+test('tool output retention ignores serialized tool results in recovery transcripts and skips huge sandbox files in host and container pruners', async () => {
+  const { pruneToolOutputs } = await import('../src/server/output-retention.ts');
+  const { pruneToolOutputsProgram } = await import('../src/providers/docker/command.ts');
+
+  const summaryRefHash = '1'.repeat(64);
+  const serializedToolHash = '2'.repeat(64);
+  const emptySummaryToolHash = '3'.repeat(64);
+  const legacyCompactionHash = '4'.repeat(64);
+  const legacySummaryRefHash = '5'.repeat(64);
+  const legacySerializedToolHash = '6'.repeat(64);
+  const hugeProtectedHash = '7'.repeat(64);
+
+  const setupWorkspace = async (root: string) => {
+    const outputs = join(root, 'thread-1', '.nod', 'outputs');
+    const recovery = join(root, 'thread-1', '.nod', 'recovery');
+    const otherOutputs = join(root, 'thread-2', '.nod', 'outputs');
+    await mkdir(outputs, { recursive: true });
+    await mkdir(recovery, { recursive: true });
+    await mkdir(otherOutputs, { recursive: true });
+
+    const summaryRef = join(outputs, `${summaryRefHash}.txt`);
+    const serializedTool = join(outputs, `${serializedToolHash}.txt`);
+    const emptySummaryTool = join(outputs, `${emptySummaryToolHash}.txt`);
+    const legacyCompaction = join(outputs, `${legacyCompactionHash}.txt`);
+    const legacySummaryRef = join(outputs, `${legacySummaryRefHash}.txt`);
+    const legacySerializedTool = join(outputs, `${legacySerializedToolHash}.txt`);
+    const hugeProtected = join(outputs, `${hugeProtectedHash}.txt`);
+    const otherExpired = join(otherOutputs, 'expired.txt');
+    const recoveryWithSummary = join(recovery, 'with-summary.txt');
+    const recoveryWithoutSummary = join(recovery, 'without-summary.txt');
+    const hugeRecovery = join(recovery, 'huge.txt');
+
+    await writeFile(summaryRef, 'keep-summary-ref');
+    await writeFile(serializedTool, 'expire-serialized-tool');
+    await writeFile(emptySummaryTool, 'expire-empty-summary-tool');
+    await writeFile(
+      legacyCompaction,
+      [
+        `Earlier context: {"workspaceFile":".nod/outputs/${legacySummaryRefHash}.txt"}`,
+        `[User]: check this\n\n[Tool result]: {"workspaceFile":".nod/outputs/${legacySerializedToolHash}.txt"}`,
+        '',
+      ].join('\n\n'),
+    );
+    await writeFile(legacySummaryRef, 'keep-legacy-summary-ref');
+    await writeFile(legacySerializedTool, 'expire-legacy-serialized-tool');
+    await writeFile(hugeProtected, '');
+    await truncate(hugeProtected, 100 * 1024 * 1024 * 1024);
+    await writeFile(otherExpired, 'expire-other-workspace');
+    await writeFile(
+      recoveryWithSummary,
+      [
+        `Earlier context: {"workspaceFile":".nod/outputs/${summaryRefHash}.txt"}`,
+        `[User]: run tool\n\n[Tool result]: {"workspaceFile":".nod/outputs/${serializedToolHash}.txt"}`,
+        '[User]: follow up',
+      ].join('\n\n'),
+    );
+    await writeFile(
+      recoveryWithoutSummary,
+      ['', `[Tool result]: {"workspaceFile":".nod/outputs/${emptySummaryToolHash}.txt"}`, ''].join(
+        '\n\n',
+      ),
+    );
+    await writeFile(hugeRecovery, '');
+    await truncate(hugeRecovery, 100 * 1024 * 1024 * 1024);
+
+    const now = Date.now();
+    const tenDaysAgo = new Date(now - 10 * 86_400_000);
+    for (const file of [
+      summaryRef,
+      serializedTool,
+      emptySummaryTool,
+      legacyCompaction,
+      legacySummaryRef,
+      legacySerializedTool,
+      hugeProtected,
+      otherExpired,
+      recoveryWithSummary,
+      recoveryWithoutSummary,
+      hugeRecovery,
+    ])
+      await utimes(file, tenDaysAgo, tenDaysAgo);
+
+    return {
+      now,
+      summaryRef,
+      serializedTool,
+      emptySummaryTool,
+      legacyCompaction,
+      legacySummaryRef,
+      legacySerializedTool,
+      hugeProtected,
+      otherExpired,
+    };
+  };
+
+  const hostRoot = await mkdtemp(join(tmpdir(), 'nod-retention-host-'));
+  const pyRoot = await mkdtemp(join(tmpdir(), 'nod-retention-py-'));
+  try {
+    const keep = new Set([legacyCompactionHash, hugeProtectedHash]);
+    const host = await setupWorkspace(hostRoot);
+    const hostRemoved = await pruneToolOutputs(hostRoot, 7 * 86_400_000, host.now, keep);
+    assert.equal(hostRemoved, 4);
+    assert.equal(existsSync(host.summaryRef), true);
+    assert.equal(existsSync(host.legacyCompaction), true);
+    assert.equal(existsSync(host.legacySummaryRef), true);
+    assert.equal(existsSync(host.hugeProtected), true);
+    assert.equal(existsSync(host.serializedTool), false);
+    assert.equal(existsSync(host.emptySummaryTool), false);
+    assert.equal(existsSync(host.legacySerializedTool), false);
+    assert.equal(existsSync(host.otherExpired), false);
+
+    const py = await setupWorkspace(pyRoot);
+    const runPythonPruner = async (target: string) => {
+      const child = spawn('python3', ['-I', '-c', pruneToolOutputsProgram], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      const out: Buffer[] = [];
+      const err: Buffer[] = [];
+      child.stdout.on('data', (chunk: Buffer) => out.push(chunk));
+      child.stderr.on('data', (chunk: Buffer) => err.push(chunk));
+      child.stdin.end(
+        JSON.stringify({
+          maxAgeMs: 7 * 86_400_000,
+          keep: [...keep],
+          bot: target,
+        }),
+      );
+      const code = await new Promise<number | null>((resolve, reject) => {
+        child.once('error', reject);
+        child.once('close', resolve);
+      });
+      assert.equal(code, 0, Buffer.concat(err).toString('utf8'));
+      return JSON.parse(Buffer.concat(out).toString('utf8')) as { removed: number };
+    };
+
+    const pyFirst = await runPythonPruner(join(pyRoot, 'thread-1'));
+    const pySecond = await runPythonPruner(join(pyRoot, 'thread-2'));
+    assert.equal(pyFirst.removed, 3);
+    assert.equal(pySecond.removed, 1);
+    assert.equal(existsSync(py.summaryRef), true);
+    assert.equal(existsSync(py.legacyCompaction), true);
+    assert.equal(existsSync(py.legacySummaryRef), true);
+    assert.equal(existsSync(py.hugeProtected), true);
+    assert.equal(existsSync(py.serializedTool), false);
+    assert.equal(existsSync(py.emptySummaryTool), false);
+    assert.equal(existsSync(py.legacySerializedTool), false);
+    assert.equal(existsSync(py.otherExpired), false);
+  } finally {
+    await rm(hostRoot, { recursive: true, force: true });
+    await rm(pyRoot, { recursive: true, force: true });
+  }
+});
+
+test(
+  'tool output retention deletes nothing while a chat cannot be read and resumes once it can',
+  { skip: process.platform === 'win32' || process.getuid?.() === 0 },
+  async (t) => {
+    const { protectedLegacyRecoveryOutputs, pruneToolOutputs, startToolOutputRetention } =
+      await import('../src/server/output-retention.ts');
+    const root = await mkdtemp(join(tmpdir(), 'nod-retention-unreadable-'));
+    const sessions = join(root, 'sessions');
+    const workspaces = join(root, 'workspaces');
+    const week = 7 * 86_400_000;
+    const expired = new Date(Date.now() - 2 * week);
+    const output = (chat: string, letter: string) =>
+      join(workspaces, chat, '.nod', 'outputs', `${letter.repeat(64)}.txt`);
+    const needed = output('chat-1', 'a');
+    const unneeded = [output('chat-1', 'b'), output('chat-2', 'c')];
+    const directory = join(sessions, 'chat-1');
+    const file = join(directory, 'session.jsonl');
+    let retention: ReturnType<typeof startToolOutputRetention> | undefined;
+    try {
+      for (const path of [needed, ...unneeded]) {
+        await mkdir(dirname(path), { recursive: true });
+        await writeFile(path, 'Synthetic output');
+        await utimes(path, expired, expired);
+      }
+      for (const chat of ['chat-1', 'chat-2']) {
+        await mkdir(join(sessions, chat), { recursive: true });
+        await writeFile(
+          join(sessions, chat, 'session.jsonl'),
+          JSON.stringify({
+            type: 'compaction',
+            summary:
+              chat === 'chat-1'
+                ? JSON.stringify({ workspaceFile: `.nod/outputs/${'a'.repeat(64)}.txt` })
+                : 'Synthetic',
+          }),
+        );
+      }
+      await chmod(directory, 0);
+      await assert.rejects(protectedLegacyRecoveryOutputs(sessions), { code: 'EACCES' });
+      await chmod(directory, 0o700);
+      assert.equal((await protectedLegacyRecoveryOutputs(join(root, 'missing'))).size, 0);
+
+      await chmod(file, 0);
+      let passes = 0;
+      retention = startToolOutputRetention(
+        async () => {
+          passes += 1;
+          const keep = await protectedLegacyRecoveryOutputs(sessions);
+          return pruneToolOutputs(workspaces, week, Date.now(), keep);
+        },
+        () => week,
+        20,
+      );
+      await t.waitFor(() => assert.ok(passes > 2));
+      assert.deepEqual([needed, ...unneeded].map(existsSync), [true, true, true]);
+
+      await chmod(file, 0o600);
+      await t.waitFor(() => assert.deepEqual(unneeded.map(existsSync), [false, false]));
+      assert.equal(existsSync(needed), true);
+    } finally {
+      retention?.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test('tool output retention ignores assistant tool calls reading saved outputs while preserving assistant text recovery references', async () => {
+  const { protectedLegacyRecoveryOutputs, pruneToolOutputs } =
+    await import('../src/server/output-retention.ts');
+  const { pruneToolOutputsProgram } = await import('../src/providers/docker/command.ts');
+
+  const toolCallReadHash = 'a'.repeat(64);
+  const toolUseReadHash = 'b'.repeat(64);
+  const editedToolCallReadHash = 'c'.repeat(64);
+  const assistantTextRefHash = 'd'.repeat(64);
+  const editedAssistantTextRefHash = 'e'.repeat(64);
+
+  const sessions = await mkdtemp(join(tmpdir(), 'nod-retention-assistant-sessions-'));
+  const hostRoot = await mkdtemp(join(tmpdir(), 'nod-retention-assistant-host-'));
+  const pyRoot = await mkdtemp(join(tmpdir(), 'nod-retention-assistant-py-'));
+  try {
+    const sessionDir = join(sessions, 'thread-1');
+    await mkdir(sessionDir, { recursive: true });
+    await writeFile(
+      join(sessionDir, 'session.jsonl'),
+      [
+        JSON.stringify({ type: 'session', id: 's1', cwd: sessionDir }),
+        JSON.stringify({
+          type: 'message',
+          id: 'a1',
+          parentId: null,
+          message: {
+            role: 'assistant',
+            content: [
+              {
+                type: 'toolCall',
+                id: 'tc1',
+                name: 'read',
+                arguments: { path: `.nod/outputs/${toolCallReadHash}.txt` },
+              },
+              {
+                type: 'tool_use',
+                id: 'tu1',
+                name: 'bash',
+                input: { command: `cat .nod/outputs/${toolUseReadHash}.txt` },
+              },
+              {
+                type: 'text',
+                text: JSON.stringify({ workspaceFile: `.nod/outputs/${assistantTextRefHash}.txt` }),
+              },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'context_edit',
+          id: 'ce1',
+          parentId: 'a1',
+          targetId: 'a1',
+          content: [
+            {
+              type: 'toolCall',
+              id: 'tc2',
+              name: 'read',
+              arguments: { path: `.nod/outputs/${editedToolCallReadHash}.txt` },
+            },
+            {
+              type: 'text',
+              text: JSON.stringify({
+                workspaceFile: `.nod/outputs/${editedAssistantTextRefHash}.txt`,
+              }),
+            },
+          ],
+        }),
+      ].join('\n') + '\n',
+    );
+
+    const keep = await protectedLegacyRecoveryOutputs(sessions);
+    assert.deepEqual([...keep].sort(), [assistantTextRefHash, editedAssistantTextRefHash]);
+
+    const setup = async (root: string) => {
+      const outputs = join(root, 'thread-1', '.nod', 'outputs');
+      await mkdir(outputs, { recursive: true });
+      const files = {
+        toolCallRead: join(outputs, `${toolCallReadHash}.txt`),
+        toolUseRead: join(outputs, `${toolUseReadHash}.txt`),
+        editedToolCallRead: join(outputs, `${editedToolCallReadHash}.txt`),
+        assistantTextRef: join(outputs, `${assistantTextRefHash}.txt`),
+        editedAssistantTextRef: join(outputs, `${editedAssistantTextRefHash}.txt`),
+      };
+      const now = Date.now();
+      const tenDaysAgo = new Date(now - 10 * 86_400_000);
+      for (const file of Object.values(files)) {
+        await writeFile(file, 'data');
+        await utimes(file, tenDaysAgo, tenDaysAgo);
+      }
+      return { now, files };
+    };
+
+    const host = await setup(hostRoot);
+    const hostRemoved = await pruneToolOutputs(hostRoot, 7 * 86_400_000, host.now, keep);
+    assert.equal(hostRemoved, 3);
+    assert.equal(existsSync(host.files.toolCallRead), false);
+    assert.equal(existsSync(host.files.toolUseRead), false);
+    assert.equal(existsSync(host.files.editedToolCallRead), false);
+    assert.equal(existsSync(host.files.assistantTextRef), true);
+    assert.equal(existsSync(host.files.editedAssistantTextRef), true);
+
+    const py = await setup(pyRoot);
+    const child = spawn('python3', ['-I', '-c', pruneToolOutputsProgram], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    child.stdout.on('data', (chunk: Buffer) => out.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => err.push(chunk));
+    child.stdin.end(
+      JSON.stringify({
+        maxAgeMs: 7 * 86_400_000,
+        keep: [...keep],
+        bot: join(pyRoot, 'thread-1'),
+      }),
+    );
+    const code = await new Promise<number | null>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', resolve);
+    });
+    assert.equal(code, 0, Buffer.concat(err).toString('utf8'));
+    const parsed = JSON.parse(Buffer.concat(out).toString('utf8')) as { removed: number };
+    assert.equal(parsed.removed, 3);
+    assert.equal(existsSync(py.files.toolCallRead), false);
+    assert.equal(existsSync(py.files.toolUseRead), false);
+    assert.equal(existsSync(py.files.editedToolCallRead), false);
+    assert.equal(existsSync(py.files.assistantTextRef), true);
+    assert.equal(existsSync(py.files.editedAssistantTextRef), true);
+  } finally {
+    await rm(sessions, { recursive: true, force: true });
+    await rm(hostRoot, { recursive: true, force: true });
+    await rm(pyRoot, { recursive: true, force: true });
+  }
+});
+
+test('tool output retention re-reads retention setting after workspace becomes ready and skips deletion when disabled', async () => {
+  const { startToolOutputRetention, toolOutputRetentionMs } =
+    await import('../src/server/output-retention.ts');
+  let currentRetention: 0 | 7 | 30 | 90 = 7;
+  let markReady!: () => void;
+  let readyPromise = new Promise<void>((resolve) => {
+    markReady = resolve;
+  });
+  let readyCalls = 0;
+  let spawns = 0;
+  const payloads: Array<{ maxAgeMs: number }> = [];
+  const workspace = createDockerWorkspace({
+    container: 'nod-workspace-retention-ready',
+    workspaceRoot: '/workspace',
+    ready: async () => {
+      readyCalls += 1;
+      await readyPromise;
+    },
+    spawn: () => {
+      spawns += 1;
+      const child = new EventEmitter() as ReturnType<WorkspaceCommandLauncher>;
+      let buffered = '';
+      const stdin = new PassThrough();
+      stdin.on('data', (chunk: Buffer) => {
+        buffered += chunk.toString('utf8');
+        const newline = buffered.indexOf('\n');
+        if (newline === -1) return;
+        const request = JSON.parse(buffered.slice(0, newline)) as { input?: string };
+        if (request.input) payloads.push(JSON.parse(request.input) as { maxAgeMs: number });
+        const out = Buffer.from(JSON.stringify({ removed: 0, bots: [] })).toString('base64');
+        child.stdout!.emit('data', `${JSON.stringify({ type: 'stdout', data: out })}\n`);
+        child.stdout!.emit('data', `${JSON.stringify({ type: 'exit', code: 0, reason: null })}\n`);
+        child.emit('close', 0);
+      });
+      child.stdin = stdin as never;
+      child.stdout = new PassThrough() as never;
+      child.stderr = new PassThrough() as never;
+      child.kill = () => true;
+      setImmediate(() => {
+        child.stdout!.emit('data', '{"type":"ready"}\n');
+      });
+      return child;
+    },
+  });
+
+  const readRetentionMs = () => toolOutputRetentionMs(currentRetention);
+  const retention = startToolOutputRetention(
+    () => workspace.pruneToolOutputs!(readRetentionMs),
+    readRetentionMs,
+    60_000,
+  );
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(readyCalls, 1);
+    assert.equal(spawns, 0);
+
+    currentRetention = 0;
+    markReady();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(spawns, 0);
+    assert.equal(payloads.length, 0);
+
+    currentRetention = 7;
+    readyPromise = new Promise<void>((resolve) => {
+      markReady = resolve;
+    });
+    retention.trigger();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(readyCalls, 2);
+    assert.equal(spawns, 0);
+
+    currentRetention = 30;
+    markReady();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(spawns, 1);
+    assert.equal(payloads.length, 1);
+    assert.equal(payloads[0]!.maxAgeMs, 30 * 86_400_000);
+  } finally {
+    retention.stop();
+    await workspace.dispose();
+  }
 });
