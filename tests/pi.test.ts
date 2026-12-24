@@ -64,6 +64,7 @@ import type { ProviderUsageEvent } from '../src/ports/provider-usage.ts';
 import { createSandbox } from '../src/providers/pi/sandbox.ts';
 import { createAgentRuntime } from '../src/runtime/index.ts';
 import { inlineAppResult, noMailCheck } from '../src/server/integration-result.ts';
+import { createMailCheck } from '../src/server/mail-check.ts';
 import { createCommandRedactor } from '../src/server/redaction.ts';
 import type { WorkspaceCommandRecord } from '../src/shared/execution.ts';
 import { Type } from '@sinclair/typebox';
@@ -11871,6 +11872,7 @@ test('native account catalogs never send a provider key to a different service o
   ] as const;
   for (const [provider, destination] of cases) {
     let status = 200;
+    let published = ['none', 'low'];
     const key = `fixture-${provider}-key`;
     const backend = createPiModelBackend({
       fetch: async (input, init) => {
@@ -11890,7 +11892,7 @@ test('native account catalogs never send a provider key to a different service o
           );
         const [allowed, unavailable] = await backend.catalog(provider, 'api_key');
         const data = [
-          { id: allowed.choice.id, reasoning: { supported_efforts: ['none', 'low'] } },
+          { id: allowed.choice.id, reasoning: { supported_efforts: published } },
           { id: unavailable.choice.id, active: false },
           { id: 'models/../../private' },
         ];
@@ -11900,8 +11902,14 @@ test('native account catalogs never send a provider key to a different service o
     const models = await backend.catalog(provider, 'api_key', { type: 'api_key', key });
     assert.equal(models.length, 1);
     assert.equal(models[0].spec.provider, provider);
-    if (models[0].spec.api === 'openai-completions')
+    if (models[0].spec.api === 'openai-completions') {
       assert.deepEqual(models[0].choice.efforts, ['off', 'low'], provider);
+      for (const word of ['none', 'off']) {
+        published = [word, 'low'];
+        const [model] = await backend.catalog(provider, 'api_key', { type: 'api_key', key });
+        assert.equal((model.spec.thinkingLevelMap as Record<string, unknown>).off, word, provider);
+      }
+    }
     for (status of [401, 403, 429, 503, 307]) {
       await assert.rejects(
         backend.catalog(provider, 'api_key', { type: 'api_key', key }),
@@ -15880,6 +15888,106 @@ test('compatible servers offer the effort levels they publish for each model', a
       'gateway-malformed-reasoning': ['off'],
     },
   );
+});
+
+test('mail checks with effort off send the word a compatible server publishes for off', async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => (globalThis.fetch = original));
+  const published: Record<string, string[]> = {
+    'gateway-says-off': ['off', 'low', 'high'],
+    'gateway-says-none': ['none', 'low', 'high'],
+    'gateway-says-both': ['none', 'off', 'low'],
+    'gateway-no-off': ['low', 'high'],
+  };
+  const accepted: Record<string, string[]> = {
+    ...published,
+    'studio-model': ['none', 'low', 'medium', 'high'],
+  };
+  const sent: Record<string, Array<string | undefined>> = {};
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const path = new URL(request.url).pathname;
+    if (path === '/v1/models')
+      return Response.json({
+        data: [
+          ...Object.entries(published).map(([id, efforts]) => ({
+            id,
+            context_length: 32768,
+            reasoning: { supported_efforts: efforts },
+          })),
+          { id: 'studio-model', context_length: 32768 },
+        ],
+      });
+    if (path === '/api/v1/models')
+      return Response.json({
+        models: [
+          {
+            key: 'studio-model',
+            type: 'llm',
+            capabilities: {
+              vision: false,
+              trained_for_tool_use: true,
+              reasoning: { allowed_options: ['off', 'on'] },
+            },
+          },
+        ],
+      });
+    if (path !== '/v1/chat/completions') return new Response(null, { status: 404 });
+    const body = (await request.json()) as { model: string; reasoning_effort?: string };
+    (sent[body.model] ??= []).push(body.reasoning_effort);
+    if (
+      body.reasoning_effort !== undefined &&
+      !accepted[body.model].includes(body.reasoning_effort)
+    )
+      return Response.json(
+        { error: { message: 'Invalid value for reasoning_effort.' } },
+        { status: 400 },
+      );
+    return reply({ role: 'assistant', content: '{"access":false}' });
+  };
+  const credential = { type: 'endpoint' as const, url: 'http://127.0.0.1:1/v1' };
+  const definitions = await createPiModelBackend({ fetch: globalThis.fetch }).catalog(
+    'compatible',
+    'api_key',
+    credential,
+  );
+  assert.deepEqual(
+    Object.fromEntries(definitions.map((entry) => [entry.choice.id, entry.choice.efforts])),
+    {
+      'gateway-says-off': ['off', 'low', 'high'],
+      'gateway-says-none': ['off', 'low', 'high'],
+      'gateway-says-both': ['off', 'low'],
+      'gateway-no-off': ['low', 'high'],
+      'studio-model': ['off', 'high'],
+    },
+  );
+  for (const definition of definitions) {
+    const check = createMailCheck({
+      curator: createPiMemoryCurator({
+        provider: 'compatible',
+        configured: () => true,
+        resolve: async () => ({
+          provider: 'compatible',
+          method: 'api_key',
+          definition,
+          effort: 'off',
+          read: async () => credential,
+        }),
+      }),
+    });
+    assert.deepEqual(
+      await check([{ from: 'shop@example.test', subject: 'Receipt', text: 'Order dispatched.' }]),
+      [false],
+      definition.choice.id,
+    );
+  }
+  assert.deepEqual(sent, {
+    'gateway-says-off': ['off'],
+    'gateway-says-none': ['none'],
+    'gateway-says-both': ['none'],
+    'gateway-no-off': [undefined],
+    'studio-model': ['none'],
+  });
 });
 
 test('Bifrost models take prices and long-input prices from the Bifrost price sheet under Bifrost names', async () => {
