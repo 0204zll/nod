@@ -1,346 +1,89 @@
 import {
   lazy,
   Suspense,
-  type ReactNode,
+  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
-import { ArrowLeft } from './components/icons';
-import { Chat } from './pages/chat';
+import { botIdOf } from './lib/bots';
 import { useAppState } from './hooks/use-app-state';
-import { useChatUnread } from './hooks/use-chat-unread';
-import { useBrowserNotifications } from './hooks/use-browser-notifications';
 import { prefetchPageData } from './hooks/use-page-data';
-import { Button, Notice } from './components/ui';
-import { ChatSkeleton } from './components/startup';
+import { useBrowserNotifications } from './hooks/use-browser-notifications';
+import { Button, Notice } from './ui/controls';
 import { SetupProgress } from './components/setup-progress';
 import { ServerAccess } from './components/server-access';
-import { Sidebar } from './components/sidebar';
-import { DesktopToolbar } from './components/desktop-toolbar';
+import { ChromeActivityBanner } from './components/chrome-activity-banner';
 import { ComputerNotice } from './components/computer-notice';
 import { DesktopUpdateToast } from './components/desktop-update-toast';
-import { SleepNotice, useSleepNotice } from './components/sleep-notice';
-import { SidebarToggle } from './components/sidebar-toggle';
-import { FeedbackDialog } from './components/feedback';
+import { SleepNotice } from './components/sleep-notice';
+import { FeedbackDialog } from './components/feedback-dialog';
+import type { WorkspaceProps } from './workspace';
 import { createFeedbackCapture } from './lib/feedback-capture';
 import { navigate, replaceNavigation, sidebarItems, subscribeNavigation } from './lib/navigation';
 import { appPagePath, preparedWorkId } from '../shared/app-links';
 import { readUiPreference, writeUiPreference } from './lib/ui-preferences';
-import type { AccountPreferences, AccountUpdate, SessionResponse } from '../shared/account';
+import type { AccountUpdate, SessionResponse } from '../shared/account';
 import type { useSession } from './hooks/use-session';
 import { isSettingsPage, settingsSections } from './lib/settings-sections';
 import { capturePageview } from './lib/analytics';
-
-const Usage = lazy(() => import('./pages/usage').then((m) => ({ default: m.Usage })));
-const Vault = lazy(() => import('./pages/vault').then((m) => ({ default: m.Vault })));
-const Apps = lazy(() => import('./pages/apps').then((m) => ({ default: m.Apps })));
-const Channels = lazy(() => import('./pages/channels').then((m) => ({ default: m.Channels })));
-const Artifacts = lazy(() => import('./pages/artifacts').then((m) => ({ default: m.Artifacts })));
-const Payment = lazy(() => import('./pages/payment').then((m) => ({ default: m.Payment })));
-const Scheduled = lazy(() => import('./pages/tasks').then((m) => ({ default: m.Scheduled })));
-const PreparedWork = lazy(() =>
-  import('./pages/prepared').then((m) => ({ default: m.PreparedWork })),
-);
-const BrowserWindow = lazy(() =>
-  import('./pages/browser').then((m) => ({ default: m.BrowserWindow })),
-);
-const Privacy = lazy(() => import('./pages/privacy').then((m) => ({ default: m.Privacy })));
-const Onboarding = lazy(() =>
-  import('./pages/onboarding').then((m) => ({ default: m.Onboarding })),
-);
-const AccountSettings = lazy(() =>
-  import('./components/account-settings').then((m) => ({ default: m.AccountSettings })),
-);
-const SurveyCard = lazy(() =>
-  import('./components/survey-card').then((m) => ({ default: m.SurveyCard })),
-);
 import type { AccountControls, AccountTab } from './components/account-menu';
-import { usePageData } from './hooks/use-page-data';
-import { resolveBrowserRegion, setDateFormat } from './lib/date-format';
-import { useBrowserTimeZone } from './hooks/use-browser-time-zone';
 import { finishOnboarding } from './lib/onboarding';
 import {
   desktopRuntimeAvailable,
   desktopSettingsAvailable,
   desktopRendererReady,
   onFeedbackRequested,
-  subscribeDesktopFocusMessage,
   subscribeDesktopSettings,
   subscribeDesktopNavigation,
   subscribeDesktopStatus,
   desktopStatus,
 } from './lib/desktop';
 
+let workspace: Promise<typeof import('./workspace')> | undefined;
+export const loadWorkspace = () =>
+  (workspace ??= Promise.all([
+    import('./workspace'),
+    location.pathname === '/'
+      ? import('./pages/chat')
+      : botIdOf(location.pathname)
+        ? import('./pages/bot-chat')
+        : undefined,
+  ]).then(([view]) => view));
+const WorkspaceView = lazy(loadWorkspace);
+const Payment = lazy(() => import('./pages/payment').then((m) => ({ default: m.Payment })));
+const BrowserWindow = lazy(() =>
+  import('./pages/browser').then((m) => ({ default: m.BrowserWindow })),
+);
+const Privacy = lazy(() => import('./pages/privacy').then((m) => ({ default: m.Privacy })));
+const Onboarding = lazy(() => import('./pages/onboarding/entry'));
+const AccountSettings = lazy(() => import('./pages/settings'));
+const SurveyCard = lazy(() =>
+  import('./components/survey-card').then((m) => ({ default: m.SurveyCard })),
+);
+
 function replayingOnboarding(path: string) {
   return (import.meta.env?.DEV === true || desktopSettingsAvailable()) && path === '/onboarding';
 }
-function useSavedDateFormat() {
-  const { data } = usePageData<AccountPreferences>('/api/preferences');
+function Workspace(props: WorkspaceProps) {
+  const showWorkspace = useDeferredValue(true, false);
+  const progress = <SetupProgress title="Opening Nod…" />;
+  const appState = useAppState(props.session.user!.id);
+  useBrowserNotifications(props.session.user!.id, appState.state);
   useEffect(() => {
-    if (!data) return;
-    let cancel = () => {};
-    const update = () => {
-      cancel();
-      setDateFormat(data);
-      const resolve = () => {
-        resolveBrowserRegion();
-        setDateFormat(data);
-      };
-      if (typeof window.requestIdleCallback === 'function') {
-        const handle = window.requestIdleCallback(resolve, { timeout: 1000 });
-        cancel = () => window.cancelIdleCallback(handle);
-      } else {
-        const handle = window.setTimeout(resolve, 0);
-        cancel = () => window.clearTimeout(handle);
-      }
-    };
-    update();
-    window.addEventListener('focus', update);
-    window.addEventListener('languagechange', update);
-    return () => {
-      cancel();
-      window.removeEventListener('focus', update);
-      window.removeEventListener('languagechange', update);
-    };
-  }, [data]);
-}
-
-function settingsPage(path: string) {
-  return isSettingsPage(path);
-}
-
-function Workspace({
-  path,
-  session,
-  account,
-  onFeedback,
-  onDismissFeedbackDiscovery,
-  initialFocusMessageId,
-  onFocusMessageHandled,
-  settings,
-  onReturnToMemory,
-}: {
-  path: string;
-  session: SessionResponse;
-  account: AccountControls;
-  onFeedback(): void;
-  onDismissFeedbackDiscovery?(): void;
-  initialFocusMessageId?: string;
-  onFocusMessageHandled(): void;
-  settings: ReactNode;
-  onReturnToMemory?(): void;
-}) {
-  const { state, streams, error, connected, refresh, resetConversation } = useAppState(
-    session.user!.id,
-  );
-  const unread = useChatUnread(session.user!.id, state);
-  useBrowserNotifications(session.user!.id, state);
-  useSleepNotice(Boolean(state?.sleepNotice));
-  useSavedDateFormat();
-  useBrowserTimeZone();
-  const [collapsed, setCollapsed] = useState(() => readUiPreference('nod.sidebar') !== 'expanded');
-  const [toolbarActions, setToolbarActions] = useState<HTMLDivElement | null>(null);
-  const [mobileActions, setMobileActions] = useState<HTMLDivElement | null>(null);
-  const [mobileHeader, setMobileHeader] = useState(
-    () => window.matchMedia?.('(max-width: 640px)').matches ?? false,
-  );
-  useEffect(() => {
-    const media = window.matchMedia?.('(max-width: 640px)');
-    const update = () => setMobileHeader(media?.matches ?? false);
-    media?.addEventListener('change', update);
-    return () => media?.removeEventListener('change', update);
-  }, []);
-  const [pendingMessageFocus, setPendingMessageFocus] = useState(initialFocusMessageId);
-  useEffect(() => {
-    if (initialFocusMessageId) onFocusMessageHandled();
-  }, [initialFocusMessageId]);
-  const [notificationTarget, setNotificationTarget] = useState<{
-    threadId: string;
-    messageId: string;
-  } | null>();
-  const [chatRequests, setChatRequests] = useState<Array<{ id: string; text: string }>>([]);
-  const askInChat = (text: string) => {
-    setChatRequests((current) => [...current, { id: crypto.randomUUID(), text }]);
-    navigate('/');
-  };
-  useEffect(() => subscribeDesktopFocusMessage(setNotificationTarget), []);
-  useEffect(() => {
-    if (notificationTarget === undefined || (notificationTarget && !state)) return;
-    setNotificationTarget(undefined);
-    if (notificationTarget && notificationTarget.threadId !== state?.threadId) return;
-    navigate('/');
-    if (notificationTarget)
-      window.dispatchEvent(
-        new CustomEvent('nod:focus-message', {
-          detail: { messageId: notificationTarget.messageId },
-        }),
-      );
-  }, [notificationTarget, state]);
-  useEffect(() => {
-    const focusMessage = (event: Event) => {
-      const detail = (event as CustomEvent<{ messageId?: unknown }>).detail;
-      if (typeof detail?.messageId === 'string') {
-        if (!state) setPendingMessageFocus(detail.messageId);
-        navigate('/');
-      }
-    };
-    window.addEventListener('nod:focus-message', focusMessage);
-    return () => window.removeEventListener('nod:focus-message', focusMessage);
-  }, [state]);
-  const hasMessages = state ? state.messages.length > 0 : null;
-  useEffect(() => {
-    if (hasMessages !== null)
-      writeUiPreference('nod.chat-layout', hasMessages ? 'conversation' : 'welcome');
-  }, [hasMessages]);
-  const [entering, setEntering] = useState(true);
-  useEffect(() => {
-    const timer = setTimeout(() => setEntering(false), 600);
-    return () => clearTimeout(timer);
-  }, []);
-  useEffect(() => {
-    prefetchPageData([
-      '/api/vault',
-      '/api/vault/activity',
-      '/api/trust',
-      '/api/tasks',
-      '/api/schedules',
-      '/api/apps',
-      '/api/apps/catalog',
-      '/api/memory',
-    ]);
-  }, []);
-  useEffect(() => {
-    writeUiPreference('nod.sidebar', collapsed ? 'collapsed' : 'expanded');
-  }, [collapsed]);
-  function toggleSidebar() {
-    setCollapsed((value) => !value);
-  }
+    const { path } = props;
+    if (path === '/tasks') prefetchPageData(['/api/tasks', '/api/schedules']);
+    if (path === '/apps') prefetchPageData(['/api/apps', '/api/apps/catalog']);
+  }, [props.path]);
   return (
-    <div
-      className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''} ${entering ? 'shell-entering' : ''} ${settingsPage(path) ? 'settings-open' : ''}`}
-    >
-      <a href="#workspace" className="skip-link">
-        Skip to content
-      </a>
-      {desktopSettingsAvailable() && <DesktopToolbar actionsRef={setToolbarActions} />}
-      {!settingsPage(path) && (
-        <Sidebar
-          path={path}
-          collapsed={collapsed}
-          unreadCount={unread.count}
-          unreadPending={unread.pending}
-          presence={
-            !connected
-              ? undefined
-              : state?.turns[0]?.status === 'waiting' ||
-                  state?.tasks?.some((task) => task.status === 'needs_you')
-                ? 'waiting'
-                : state?.activity?.some((item) => !item.background)
-                  ? 'working'
-                  : undefined
-          }
-          onToggle={toggleSidebar}
-          onNavigate={navigate}
-          account={account}
-          actionsRef={setMobileActions}
-        />
-      )}
-      <div className="workspace-frame">
-        {!settingsPage(path) && <SidebarToggle collapsed={collapsed} onToggle={toggleSidebar} />}
-        <div className="workspace-body">
-          <main id="workspace" className="main-workspace" tabIndex={-1}>
-            <div className="chat-route" hidden={path !== '/'}>
-              {state ? (
-                <Chat
-                  turnTraces={session.capabilities.turnTraces === true}
-                  onReset={
-                    session.capabilities.turnTraces === true
-                      ? (threadId) => resetConversation(threadId, true)
-                      : undefined
-                  }
-                  ownerId={session.user!.id}
-                  state={state}
-                  streams={streams}
-                  connected={connected}
-                  refresh={refresh}
-                  initialFocusMessageId={pendingMessageFocus}
-                  onReturnToMemory={onReturnToMemory}
-                  toolbarActions={
-                    path === '/'
-                      ? !desktopSettingsAvailable() && mobileHeader
-                        ? mobileActions
-                        : toolbarActions
-                      : null
-                  }
-                  visible={path === '/'}
-                  readCursor={unread.cursor}
-                  readUnavailable={unread.unavailable}
-                  onReadLatest={unread.markRead}
-                  onFeedback={onFeedback}
-                  onDismissFeedbackDiscovery={onDismissFeedbackDiscovery}
-                  requestedMessage={chatRequests[0]}
-                  onRequestHandled={(id) =>
-                    setChatRequests((current) => current.filter((request) => request.id !== id))
-                  }
-                />
-              ) : error ? (
-                <div className="initial-loading">
-                  <Notice>{error}</Notice>
-                  <Button variant="outline" onClick={() => void refresh()}>
-                    Try again
-                  </Button>
-                </div>
-              ) : (
-                <ChatSkeleton />
-              )}
-            </div>
-            <Suspense fallback={null}>
-              {(path === '/usage' || path === '/vault') && (
-                <>
-                  <Usage hidden={path !== '/usage'} />
-                  <Vault hidden={path !== '/vault'} />
-                </>
-              )}
-              {path === '/apps' && (
-                <Apps
-                  key={session.user!.id}
-                  configuration={state?.configuration}
-                  onAsk={askInChat}
-                />
-              )}
-              {path === '/channels' && <Channels />}
-              {path === '/artifacts' && <Artifacts />}
-              {path === '/tasks' && (
-                <Scheduled onAsk={askInChat} activity={connected ? state?.activity : undefined} />
-              )}
-              {preparedWorkId(path) && <PreparedWork key={path} id={preparedWorkId(path)!} />}
-              {settings}
-            </Suspense>
-            {!settingsPage(path) &&
-              !preparedWorkId(path) &&
-              !sidebarItems.some((item) => item.path === path) && (
-                <div className="empty-state">
-                  <h1>This page isn’t here.</h1>
-                  <Button variant="outline" onClick={() => navigate('/')}>
-                    <ArrowLeft size={16} />
-                    Back to chat
-                  </Button>
-                </div>
-              )}
-            {state && (error || !connected) && (
-              <div className="connection-notice">
-                <Notice kind={error ? 'error' : 'info'}>{error || 'Reconnecting…'}</Notice>
-              </div>
-            )}
-          </main>
-        </div>
-      </div>
-    </div>
+    <Suspense fallback={progress}>
+      {showWorkspace ? <WorkspaceView {...props} appState={appState} /> : progress}
+    </Suspense>
   );
 }
+
 function BrowserNotificationWindow({
   ownerId,
   onFocusMessage,
@@ -421,7 +164,7 @@ function AuthenticatedApp({
     openFeedback();
     onFeedbackHandled();
   }, [feedbackRequest, onFeedbackHandled]);
-  const settingsOpen = settingsPage(path);
+  const settingsOpen = isSettingsPage(path);
   const [settingsMounted, setSettingsMounted] = useState(settingsOpen);
   useEffect(() => {
     if (settingsOpen) setSettingsMounted(true);
@@ -431,12 +174,15 @@ function AuthenticatedApp({
     trigger: null,
   });
   useEffect(() => {
+    if (path === '/settings/memory') prefetchPageData(['/api/memory']);
+    if (path === '/usage' || path === '/vault')
+      prefetchPageData(['/api/vault', '/api/vault/activity', '/api/trust']);
     if (!settingsOpen && path !== '/memory') settingsReturn.current = { path, trigger: null };
   }, [path, settingsOpen]);
   const [browserNotificationTarget, setBrowserNotificationTarget] = useState<string>();
   const [memorySource, setMemorySource] = useState(false);
   useEffect(() => {
-    if (path !== '/') setMemorySource(false);
+    if (path !== '/' && !botIdOf(path)) setMemorySource(false);
   }, [path]);
   useEffect(() => {
     const focus = (event: Event) => {
@@ -460,7 +206,7 @@ function AuthenticatedApp({
     settingsSections.find((section) => section.label === tab)?.path ?? '/settings';
   const openSettings = (tab: AccountTab, trigger?: HTMLElement) => {
     const current = window.location.pathname;
-    if (!settingsPage(current) && current !== '/memory')
+    if (!isSettingsPage(current) && current !== '/memory')
       settingsReturn.current = {
         path: current,
         trigger:
@@ -475,7 +221,7 @@ function AuthenticatedApp({
   const openPage = (value: string, trigger?: HTMLElement) => {
     const destination = appPagePath(value);
     if (!destination) return;
-    if (settingsPage(destination))
+    if (isSettingsPage(destination))
       openSettings(
         settingsSections.find((section) => section.path === destination)?.label ?? 'General',
         trigger,
@@ -529,6 +275,11 @@ function AuthenticatedApp({
         return;
       const url = new URL(link.href);
       if (url.origin !== window.location.origin || url.search || url.hash) return;
+      if (botIdOf(url.pathname)) {
+        event.preventDefault();
+        navigate(url.pathname);
+        return;
+      }
       const destination = appPagePath(url.pathname);
       if (!destination) return;
       event.preventDefault();
@@ -538,7 +289,6 @@ function AuthenticatedApp({
     return () => document.removeEventListener('click', openAppLink);
   }, []);
   useEffect(() => {
-    if (!desktopSettingsAvailable()) return;
     const shortcut = (event: KeyboardEvent) => {
       const modifier = /Mac|iPhone|iPad/.test(navigator.platform)
         ? event.metaKey && !event.ctrlKey
@@ -566,11 +316,14 @@ function AuthenticatedApp({
   }, [settingsOpen]);
   const account: AccountControls = {
     user: session.user!,
+    analyticsId: session.analyticsId,
     theme: session.settings!.theme,
     usageData: session.settings!.usageData,
     traces: session.capabilities.traces ? session.settings!.traces : undefined,
     teamBotsNotified: session.settings!.teamBotsNotified,
     teamBotsDismissed: session.settings!.teamBotsDismissed,
+    botsIntroSeen: session.settings!.botsIntroSeen,
+    toolOutputRetentionDays: session.settings!.toolOutputRetentionDays ?? 0,
     saving,
     onSettings: openSettings,
     onTheme: (theme) => onAccountUpdate({ theme }),
@@ -578,6 +331,9 @@ function AuthenticatedApp({
     onTraces: (traces) => onAccountUpdate({ traces }),
     onTeamBotsNotify: () => onAccountUpdate({ teamBotsNotified: true }),
     onTeamBotsDismiss: () => onAccountUpdate({ teamBotsDismissed: true }),
+    onBotsIntroSeen: () => onAccountUpdate({ botsIntroSeen: true }),
+    onToolOutputRetention: (toolOutputRetentionDays) =>
+      onAccountUpdate({ toolOutputRetentionDays }),
   };
   const allowed = path !== '/browser' || session.capabilities.developer;
   const payment = /^\/payments\/([^/]+)\/?$/.exec(path);
@@ -634,7 +390,8 @@ function AuthenticatedApp({
             </Suspense>
           )}
           <Workspace
-            path={path}
+            path={settingsOpen ? settingsReturn.current.path : path}
+            covered={settingsOpen}
             session={session}
             account={account}
             initialFocusMessageId={browserNotificationTarget}
@@ -647,11 +404,12 @@ function AuthenticatedApp({
                   open={settingsOpen}
                   initialTab={settingsTab}
                   openRequest={settingsRequest}
-                  onOpenSource={(messageId) => {
+                  onSection={openSettings}
+                  onOpenSource={(messageId, botId) => {
                     setMemorySource(true);
                     window.dispatchEvent(
                       new CustomEvent('nod:focus-message', {
-                        detail: { messageId, source: 'memory' },
+                        detail: { messageId, source: 'memory', ...(botId ? { botId } : {}) },
                       }),
                     );
                   }}
@@ -679,11 +437,6 @@ function AuthenticatedApp({
                         });
                       });
                     }
-                  }}
-                  onTabChange={(tab, replace) => {
-                    if (replace) {
-                      replaceNavigation(settingsPath(tab));
-                    } else navigate(settingsPath(tab));
                   }}
                   onReplayOnboarding={
                     import.meta.env?.DEV === true && !desktopSettingsAvailable()
@@ -749,8 +502,9 @@ function AccountApp({
         : path === '/onboarding'
           ? '/'
           : (secure && (path !== '/browser' || session.capabilities.developer)) ||
-              settingsPage(path) ||
+              isSettingsPage(path) ||
               sidebarItems.some((item) => item.path === path) ||
+              botIdOf(path) ||
               preparedWorkId(path)
             ? path
             : '/not-found',
@@ -872,6 +626,7 @@ export function App({ sessionState }: { sessionState: ReturnType<typeof useSessi
       {desktopSettingsAvailable() && !updating && (
         <div className="desktop-toasts">
           {desktopRuntimeAvailable() && <ComputerNotice />}
+          {desktopRuntimeAvailable() && <ChromeActivityBanner />}
           {desktopRuntimeAvailable() && <SleepNotice />}
           <DesktopUpdateToast />
         </div>

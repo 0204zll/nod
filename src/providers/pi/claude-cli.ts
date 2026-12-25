@@ -7,6 +7,7 @@ import {
   existsSync,
   mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
   readSync,
   rmSync,
@@ -22,21 +23,42 @@ import { createInterface } from 'node:readline';
 import { z } from 'zod';
 import { ModelAuthError, type ModelCredential } from '../../ports/models.ts';
 import { appPages } from '../../shared/app-links.ts';
+import { redactSecretText } from '../../shared/secret-text.ts';
 
 const reconnectClaude = `Reconnect your Claude plan in ${appPages['/settings/models']}.`;
 const installHint =
-  'Claude Code is not installed. Install it with `npm install -g @anthropic-ai/claude-code`, run `claude auth login`, then connect again.';
+  'Nod could not find Claude Code on this computer. Install it with Anthropic’s installer: `curl -fsSL https://claude.ai/install.sh | bash` on macOS or Linux, or `irm https://claude.ai/install.ps1 | iex` in PowerShell on Windows. Then run `claude auth login` and connect again.';
 const loginHint =
   'Claude Code is not signed in to a Claude plan. Run `claude auth login`, then connect again.';
 const minimumVersion = [2, 1, 280] as const;
 const toolPrefix = 'mcp__nod__';
-const homePrefixes = [
+const posixHomePrefixes = [
   '.local/bin',
   '.claude/local',
   'bin',
   '.npm-global/bin',
   '.bun/bin',
   '.volta/bin',
+  'Library/pnpm',
+  '.local/share/pnpm',
+  '.nvm/versions/node/*/bin',
+  '.local/share/fnm/node-versions/*/installation/bin',
+  'Library/Application Support/fnm/node-versions/*/installation/bin',
+  '.local/share/mise/installs/node/*/bin',
+  '.asdf/installs/nodejs/*/bin',
+];
+const windowsHomePrefixes = [
+  '.local/bin',
+  '.claude/local',
+  'bin',
+  '.bun/bin',
+  '.volta/bin',
+  'AppData/Roaming/npm',
+  'AppData/Local/pnpm',
+  'AppData/Roaming/nvm/*',
+  'AppData/Roaming/fnm/node-versions/*/installation',
+  'AppData/Local/fnm/node-versions/*/installation',
+  'AppData/Local/mise/installs/node/*',
 ];
 const systemPrefixes = ['/opt/homebrew/bin', '/usr/local/bin'];
 const meteredAuth = new Set(['api_key', 'api_key_helper', 'third_party']);
@@ -77,32 +99,144 @@ const authStatusSchema = z.object({
 
 type AuthStatus = z.infer<typeof authStatusSchema>;
 
-const versionCache = new Map<string, number[] | undefined>();
+type VersionCheck = { version?: number[]; problem?: string };
+type ClaudeCliCopy = VersionCheck & { path: string };
 
-function cliVersion(command: string): number[] | undefined {
-  let key: string;
+const versionTimeout = 8000;
+const versionOutputLimit = 1024 * 1024;
+const versionCache = new Map<string, VersionCheck>();
+
+function fileKey(path: string) {
+  const stat = statSync(path);
+  return `${path}:${stat.mtimeMs}:${stat.size}`;
+}
+
+function versionProblem(error: unknown, timeout: number) {
+  const failure = error as NodeJS.ErrnoException & {
+    status?: number | null;
+    signal?: string | null;
+    stderr?: string;
+  };
+  if (failure.code === 'ETIMEDOUT') return `it did not answer within ${timeout / 1000} seconds`;
+  if (typeof failure.code === 'string') return `it could not start (${failure.code})`;
+  const ending = failure.signal
+    ? `it was stopped by ${failure.signal}`
+    : `it exited with code ${failure.status}`;
+  const detail = redactSecretText(failure.stderr ?? '')
+    .trim()
+    .split('\n')
+    .at(-1)
+    ?.trim()
+    .slice(0, 200);
+  return detail ? `${ending} (${detail})` : ending;
+}
+
+function versionTarget(command: string) {
   try {
-    const stat = statSync(command);
-    key = `${command}:${stat.mtimeMs}:${stat.size}`;
-  } catch {
-    return undefined;
+    const invocation = claudeInvocation(command);
+    const files = new Set([command, invocation.args[0] ?? invocation.file]);
+    return { invocation, key: [...files].map(fileKey).join('|') };
+  } catch (error) {
+    return { problem: `it could not be read (${(error as NodeJS.ErrnoException).code})` };
   }
-  if (!versionCache.has(key)) {
-    let version: number[] | undefined;
+}
+
+function printedVersion(out: string): VersionCheck {
+  const match = /(\d+)\.(\d+)\.(\d+)/.exec(out);
+  return match
+    ? { version: match.slice(1, 4).map(Number) }
+    : { problem: 'it printed no version number' };
+}
+
+function cliVersion(command: string, timeout: number): VersionCheck {
+  const target = versionTarget(command);
+  if (target.key === undefined) return target;
+  let check = versionCache.get(target.key);
+  if (!check) {
+    const { invocation } = target;
     try {
-      const invocation = claudeInvocation(command);
-      const out = execFileSync(invocation.file, [...invocation.args, '--version'], {
-        env: launchEnv(invocation, claudeChildEnv()),
-        timeout: 8000,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-      }) as string;
-      const match = /(\d+)\.(\d+)\.(\d+)/.exec(out);
-      version = match ? match.slice(1, 4).map(Number) : undefined;
-    } catch {}
-    versionCache.set(key, version);
+      check = printedVersion(
+        execFileSync(invocation.file, [...invocation.args, '--version'], {
+          env: launchEnv(invocation, claudeChildEnv()),
+          timeout,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }),
+      );
+    } catch (error) {
+      check = { problem: versionProblem(error, timeout) };
+    }
+    versionCache.set(target.key, check);
   }
-  return versionCache.get(key);
+  return check;
+}
+
+function readVersion(command: string, stop: AbortSignal) {
+  return new Promise<string>((resolve, reject) => {
+    const child = claudeSpawn(command, ['--version'], {
+      env: claudeChildEnv(),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+    });
+    child.on('error', reject);
+    const output = { stdout: '', stderr: '' };
+    const halt = (code: string) => {
+      killTree(child);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      reject(Object.assign(new Error('The version check was stopped.'), { code }));
+    };
+    const expire = () => halt('ETIMEDOUT');
+    stop.addEventListener('abort', expire, { once: true });
+    for (const name of ['stdout', 'stderr'] as const)
+      child[name]?.setEncoding('utf8').on('data', (chunk: string) => {
+        output[name] += chunk;
+        if (output[name].length > versionOutputLimit) halt('ENOBUFS');
+      });
+    child.on('close', (status, signal) => {
+      stop.removeEventListener('abort', expire);
+      if (status === 0) resolve(output.stdout);
+      else
+        reject(
+          Object.assign(new Error('The version check failed.'), {
+            status,
+            signal,
+            stderr: output.stderr,
+          }),
+        );
+    });
+  });
+}
+
+function knownUnusable(command: string) {
+  const { key } = versionTarget(command);
+  const check = key === undefined ? undefined : versionCache.get(key);
+  return check !== undefined && !current(check);
+}
+
+async function freshVersion(
+  command: string,
+  timeout: number,
+  signal: AbortSignal,
+): Promise<VersionCheck> {
+  const target = versionTarget(command);
+  if (target.key === undefined) return target;
+  const { key } = target;
+  const known = () => {
+    const check = versionCache.get(key);
+    return check && current(check) ? check : undefined;
+  };
+  const cached = known();
+  if (cached) return cached;
+  const stop = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
+  const check = await readVersion(command, stop).then(printedVersion, (error) => ({
+    problem: versionProblem(error, timeout),
+  }));
+  signal.throwIfAborted();
+  const latest = known() ?? check;
+  versionCache.set(key, latest);
+  return latest;
 }
 
 function atLeast(version: number[], floor: readonly number[]) {
@@ -111,6 +245,10 @@ function atLeast(version: number[], floor: readonly number[]) {
     if (current !== floor[index]) return current > floor[index]!;
   }
   return true;
+}
+
+function current(check: VersionCheck) {
+  return check.version !== undefined && atLeast(check.version, minimumVersion);
 }
 
 function executable(candidate: string) {
@@ -126,22 +264,28 @@ function shebang(path: string) {
   try {
     const fd = openSync(path, 'r');
     try {
-      const head = Buffer.alloc(2);
-      readSync(fd, head, 0, 2, 0);
-      return head.toString('utf8') === '#!';
+      const head = Buffer.alloc(128);
+      const read = readSync(fd, head, 0, head.length, 0);
+      const line = head.subarray(0, read).toString('utf8').split('\n')[0]!;
+      return line.startsWith('#!') ? line : undefined;
     } finally {
       closeSync(fd);
     }
   } catch {
-    return false;
+    return undefined;
   }
 }
+
+const nodeShebang = /^#!.*\bnode(?:js|\d+(?:\.\d+)*)?\b/;
 
 export function claudeInvocation(
   command: string,
   platform: NodeJS.Platform = process.platform,
 ): { file: string; args: string[] } {
-  if (platform !== 'win32') return { file: command, args: [] };
+  if (platform !== 'win32')
+    return nodeShebang.test(shebang(command) ?? '')
+      ? { file: process.execPath, args: [command] }
+      : { file: command, args: [] };
   let target = command;
   if (/\.(cmd|bat)$/i.test(command)) {
     try {
@@ -151,7 +295,7 @@ export function claudeInvocation(
       if (match) target = join(dirname(command), match[1]!.replaceAll('\\', '/'));
     } catch {}
   }
-  if (shebang(target)) return { file: process.execPath, args: [target] };
+  if (nodeShebang.test(shebang(target) ?? '')) return { file: process.execPath, args: [target] };
   return { file: target, args: [] };
 }
 
@@ -167,26 +311,102 @@ function claudeSpawn(command: string, args: string[], options: Parameters<typeof
   });
 }
 
-export function resolveClaudeCli(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const override = env.NOD_CLAUDE_PATH?.trim();
-  if (override) return executable(override) ? override : undefined;
+function expandFolders(base: string, pattern: string) {
+  const star = pattern.indexOf('*');
+  if (star === -1) return [pattern ? join(base, pattern) : base];
+  const before = pattern.slice(0, star).replace(/[\\/]+$/, '');
+  const after = pattern.slice(star + 1).replace(/^[\\/]+/, '');
+  const parent = before ? join(base, before) : base;
+  try {
+    return readdirSync(parent)
+      .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))
+      .map((name) => (after ? join(parent, name, after) : join(parent, name)));
+  } catch {
+    return [];
+  }
+}
+
+function envManagedPrefixes(env: NodeJS.ProcessEnv, platform: NodeJS.Platform) {
+  const folders: string[] = [];
+  const add = (base: string | undefined, pattern = '') => {
+    const trimmed = base?.trim();
+    if (trimmed) folders.push(...expandFolders(trimmed, pattern));
+  };
+  add(env.PNPM_HOME);
+  if (platform === 'win32') {
+    add(env.APPDATA, 'npm');
+    add(env.LOCALAPPDATA, 'pnpm');
+    add(env.NVM_HOME, '*');
+    add(env.FNM_DIR, 'node-versions/*/installation');
+    add(env.APPDATA, 'fnm/node-versions/*/installation');
+    add(env.LOCALAPPDATA, 'fnm/node-versions/*/installation');
+    add(env.MISE_DATA_DIR, 'installs/node/*');
+    add(env.LOCALAPPDATA, 'mise/installs/node/*');
+  } else {
+    add(env.NVM_DIR, 'versions/node/*/bin');
+    add(env.FNM_DIR, 'node-versions/*/installation/bin');
+    add(env.XDG_DATA_HOME, 'pnpm');
+    add(env.XDG_DATA_HOME, 'fnm/node-versions/*/installation/bin');
+    add(env.MISE_DATA_DIR, 'installs/node/*/bin');
+    add(env.XDG_DATA_HOME, 'mise/installs/node/*/bin');
+    add(env.ASDF_DATA_DIR, 'installs/nodejs/*/bin');
+  }
+  return folders;
+}
+
+function* claudeCliPaths(env: NodeJS.ProcessEnv, platform: NodeJS.Platform) {
   const home = env.HOME ?? env.USERPROFILE;
+  const homeList = platform === 'win32' ? windowsHomePrefixes : posixHomePrefixes;
   const prefixes = [
-    ...(env.PATH ?? '').split(delimiter).filter(Boolean),
-    ...(home ? homePrefixes.map((prefix) => join(home, prefix)) : []),
-    ...(process.platform === 'win32' ? [] : systemPrefixes),
+    ...new Set([
+      ...(env.PATH ?? '').split(delimiter).filter(Boolean),
+      ...envManagedPrefixes(env, platform),
+      ...(home ? homeList.flatMap((prefix) => expandFolders(home, prefix)) : []),
+      ...(platform === 'win32' ? [] : systemPrefixes),
+    ]),
   ];
-  const names = process.platform === 'win32' ? ['claude.exe', 'claude.cmd'] : ['claude'];
-  let fallback: string | undefined;
+  const names = platform === 'win32' ? ['claude.exe', 'claude.cmd'] : ['claude'];
   for (const prefix of prefixes)
     for (const name of names) {
-      const candidate = join(prefix, name);
-      if (!executable(candidate)) continue;
-      const version = cliVersion(candidate);
-      if (version && atLeast(version, minimumVersion)) return candidate;
-      fallback ??= candidate;
+      const path = join(prefix, name);
+      if (executable(path)) yield path;
     }
-  return fallback;
+}
+
+function preferredCopy(copies: ClaudeCliCopy[]) {
+  return copies.find(current) ?? copies[0];
+}
+
+async function freshCopies(paths: string[], timeout: number, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const failed = paths.filter(knownUnusable);
+  const untried = paths.filter((path) => !failed.includes(path));
+  const checks = new Map<string, VersionCheck>();
+  for (const path of [...untried, ...failed]) {
+    const check = await freshVersion(path, timeout, signal);
+    checks.set(path, check);
+    if (current(check)) break;
+  }
+  return paths.flatMap((path) => {
+    const check = checks.get(path);
+    return check ? [{ path, ...check }] : [];
+  });
+}
+
+export function resolveClaudeCli(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  timeout = versionTimeout,
+): string | undefined {
+  const override = env.NOD_CLAUDE_PATH?.trim();
+  if (override) return executable(override) ? override : undefined;
+  const copies: ClaudeCliCopy[] = [];
+  for (const path of claudeCliPaths(env, platform)) {
+    const copy = { path, ...cliVersion(path, timeout) };
+    copies.push(copy);
+    if (current(copy)) break;
+  }
+  return preferredCopy(copies)?.path;
 }
 
 export function claudeChildEnv(configDir?: string): NodeJS.ProcessEnv {
@@ -305,23 +525,52 @@ function planCredential(status: AuthStatus, configDir?: string): ClaudeCliCreden
   };
 }
 
+export async function checkClaudeCli(
+  signal: AbortSignal,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  timeout = versionTimeout,
+): Promise<string> {
+  const override = env.NOD_CLAUDE_PATH?.trim();
+  const paths = override ? [override].filter(executable) : [...claudeCliPaths(env, platform)];
+  const copies = await freshCopies(paths, timeout, signal);
+  const preferred = preferredCopy(copies);
+  if (!preferred)
+    throw new ModelAuthError(installHint, false, { cause: { reason: 'claude_cli_missing' } });
+  if (!preferred.version || current(preferred)) return preferred.path;
+  const outdated = copies.filter((copy) => copy.version);
+  const unreadable = copies.filter((copy) => !copy.version);
+  const home = (env.HOME ?? env.USERPROFILE)?.replace(/[\\/]+$/, '');
+  const separator = platform === 'win32' ? '\\' : '/';
+  const short = (text: string) =>
+    home && !/^[A-Za-z]:$/.test(home)
+      ? text.replaceAll(`${home}${separator}`, `~${separator}`)
+      : text;
+  const old = outdated.map((copy) => `${copy.version!.join('.')} at ${short(copy.path)}`);
+  const message = [
+    `Claude Code ${old.join(', ')} ${old.length > 1 ? 'are' : 'is'} too old; Nod needs ${minimumVersion.join('.')} or newer.`,
+    ...(unreadable.length
+      ? [
+          `Nod could not read the version of ${unreadable.map((copy) => `${short(copy.path)}, because ${short(copy.problem ?? 'it gave no version')}`).join('; ')}.`,
+        ]
+      : []),
+    `${unreadable.length ? `Check ${unreadable.length > 1 ? 'those copies' : 'that copy'} in a terminal` : 'Run `claude update`'}, or remove the old ${old.length > 1 ? 'copies' : 'copy'}, then connect again.`,
+  ].join(' ');
+  throw new ModelAuthError(message, false, {
+    cause: { reason: unreadable.length ? 'claude_cli_unreadable' : 'claude_cli_outdated' },
+  });
+}
+
 export async function claudeSignIn(input: {
   signal: AbortSignal;
   previous?: ModelCredential;
 }): Promise<{ state: string; result: Promise<ModelCredential> }> {
-  const command = resolveClaudeCli();
-  if (!command)
-    throw new ModelAuthError(installHint, false, { cause: { reason: 'claude_cli_missing' } });
-  const version = cliVersion(command);
-  if (version && !atLeast(version, minimumVersion))
-    throw new ModelAuthError(
-      `Claude Code ${version.join('.')} is too old. Run \`claude update\`, then connect again.`,
-      false,
-      { cause: { reason: 'claude_cli_outdated' } },
-    );
+  const command = await checkClaudeCli(input.signal);
   const state = randomBytes(32).toString('base64url');
-  const configDir = input.previous?.type === 'claude_cli' ? input.previous.configDir : undefined;
-  const status = await readAuthStatus(command, configDir);
+  const previous = input.previous?.type === 'claude_cli' ? input.previous : undefined;
+  const configDir = previous?.configDir;
+  const status = previous ? undefined : await readAuthStatus(command, configDir);
+  input.signal.throwIfAborted();
   if (
     status?.loggedIn &&
     !meteredAuth.has(status.authMethod ?? '') &&
@@ -363,7 +612,7 @@ export async function claudeSignIn(input: {
           if (!next)
             return reject(
               new ModelAuthError(
-                `Claude sign-in did not finish. ${output.trim().slice(-400) || loginHint}`,
+                `Claude sign-in did not finish. ${redactSecretText(output).trim().slice(-400) || loginHint}`,
                 false,
                 { cause: { reason: 'claude_login_incomplete' } },
               ),
@@ -544,10 +793,27 @@ function lastBlock(message: { content?: unknown } | undefined): Block | undefine
 
 function stabilize(raw: string, host: Block[][]): string {
   try {
-    const body = JSON.parse(raw) as { messages?: Array<{ role?: string; content?: unknown }> };
+    const body = JSON.parse(raw) as {
+      messages?: Array<{ role?: string; content?: unknown }>;
+      thinking?: { type?: string };
+      context_management?: { edits?: Array<{ type?: string }> };
+    };
     const messages = body.messages;
     if (!Array.isArray(messages) || !messages.length) return raw;
     let changed = false;
+    const edits = body.context_management?.edits;
+    if (
+      Array.isArray(edits) &&
+      body.thinking?.type !== 'enabled' &&
+      body.thinking?.type !== 'adaptive'
+    ) {
+      const kept = edits.filter((edit) => !edit.type?.startsWith('clear_thinking'));
+      if (kept.length !== edits.length) {
+        if (kept.length) body.context_management!.edits = kept;
+        else delete body.context_management;
+        changed = true;
+      }
+    }
     const last = messages.at(-1)!;
     const firstSystem = messages.find((message) => message.role === 'system');
     const trailing = blockText(last);

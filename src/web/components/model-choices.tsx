@@ -1,10 +1,20 @@
 import type { Schedule, Task } from '../../shared/contracts';
 import { routeModel, type WorkUsageResponse } from '../../shared/models';
+import type { Bot } from '../../shared/bots';
 import { useModels } from '../hooks/use-models';
 import { usePageData } from '../hooks/use-page-data';
 import { money } from '../lib/money';
 import { ModelPicker } from './models';
-import { kindNames, modelOf, scheduleTarget, taskTarget, workUsagePath } from './model-targets';
+import {
+  botTarget,
+  kindNames,
+  modelOf,
+  scheduleTarget,
+  taskTarget,
+  workUsagePath,
+} from './model-targets';
+import './model-choices.css';
+import './models.css';
 
 export function WorkModel({ task }: { task: Task }) {
   const models = useModels();
@@ -88,4 +98,10 @@ export function ScheduleModel({ schedule }: { schedule: Schedule }) {
       label={current && !modelOf(data, current.selection) ? 'Model unavailable' : undefined}
     />
   );
+}
+
+export function BotModel({ bot }: { bot: Bot }) {
+  const data = useModels().data;
+  if (!data) return null;
+  return <ModelPicker manageConnections={false} target={botTarget(data, bot)} />;
 }
