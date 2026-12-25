@@ -33,6 +33,18 @@ export const phoneOffer = z.object({
   channels: z.array(z.enum(['telegram', 'whatsapp'])),
 });
 const instant = z.iso.datetime({ offset: true });
+export const taskCancelReason = z.enum([
+  'owner_stopped',
+  'owner_stopped_all',
+  'owner_stopped_bot',
+  'question_dismissed',
+  'nod_stopped',
+  'nod_stopped_all',
+  'nod_closed',
+  'chat_cleared',
+  'bot_removed',
+  'schedule_changed',
+]);
 export const taskWait = z.object({ who: z.string(), via: z.string() });
 export const task = z.object({
   delegation: z
@@ -58,6 +70,7 @@ export const task = z.object({
   createdAt: instant,
   updatedAt: instant,
   closedAt: instant.nullable(),
+  cancelReason: taskCancelReason.nullable().optional(),
   messageId: z.uuid().nullable().optional(),
   steps: z.array(z.string()).optional(),
   stepIndex: z.int().optional(),
@@ -72,7 +85,7 @@ export const taskDetail = z.object({
   task,
   events: z.array(
     z.object({
-      id: z.uuid(),
+      id: z.union([z.uuid(), z.templateLiteral([z.uuid(), ':stopped'])]),
       type: z.string(),
       summary: z.string(),
       site: z.string().nullable(),

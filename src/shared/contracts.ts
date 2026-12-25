@@ -10,6 +10,7 @@ import type {
   turnStatus,
   phoneOffer,
   taskStatus,
+  taskCancelReason,
   taskWait,
   task,
   taskDetail,
@@ -322,6 +323,7 @@ export interface CurrentBrowser {
   lastActivityAt: string;
 }
 export type TaskStatus = z.infer<typeof taskStatus>;
+export type TaskCancelReason = z.infer<typeof taskCancelReason>;
 export type TaskWait = z.infer<typeof taskWait>;
 export type Task = z.infer<typeof task>;
 export type TaskDetail = z.infer<typeof taskDetail>;
